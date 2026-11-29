@@ -1,65 +1,24 @@
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router';
-import { AuthProvider, useAuth } from './context/AuthContext';
-import { ProtectedRoute, getHomeRouteByRole } from './components/ProtectedRoute';
-import { LoginPage } from './pages/LoginPage';
-import { RegisterPage } from './pages/RegisterPage';
-import { PublisherPanel } from './pages/PublisherPanel';
-import { AuthorPanel } from './pages/AuthorPanel';
-import { BuyerPanel } from './pages/BuyerPanel';
-import { AdminPanel } from './pages/AdminPanel';
+import { useEffect, useState } from "react";
 
-function RootRedirect() {
-  const { user, loading } = useAuth();
-  if (loading) return null;
-  if (!user) return <Navigate to="/login" replace />;
-  return <Navigate to={getHomeRouteByRole(user.role)} replace />;
-}
-
+// Proje iskeleti: arka ucun ayakta olduğunu gösteren tek sayfa.
+// Sayfalar ve yönlendirme (react-router) ön yüz görevlerinde eklenecek.
 export default function App() {
+  const [durum, setDurum] = useState("kontrol ediliyor…");
+
+  useEffect(() => {
+    fetch("/api/saglik")
+      .then((yanit) => (yanit.ok ? "çalışıyor" : `hata (${yanit.status})`))
+      .catch(() => "ulaşılamıyor; arka ucu başlatın")
+      .then(setDurum);
+  }, []);
+
   return (
-    <AuthProvider>
-      <BrowserRouter>
-        <Routes>
-          <Route path="/" element={<RootRedirect />} />
-          <Route path="/login" element={<LoginPage />} />
-          <Route path="/register" element={<RegisterPage />} />
-
-          <Route
-            path="/publisher"
-            element={
-              <ProtectedRoute allowedRoles={['publisher_staff']}>
-                <PublisherPanel />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/author"
-            element={
-              <ProtectedRoute allowedRoles={['author']}>
-                <AuthorPanel />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/buyer"
-            element={
-              <ProtectedRoute allowedRoles={['licensee']}>
-                <BuyerPanel />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/admin"
-            element={
-              <ProtectedRoute allowedRoles={['admin']}>
-                <AdminPanel />
-              </ProtectedRoute>
-            }
-          />
-
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-      </BrowserRouter>
-    </AuthProvider>
+    <main style={{ fontFamily: "system-ui, sans-serif", maxWidth: 640, margin: "4rem auto", padding: "0 1rem" }}>
+      <h1>EserLisans</h1>
+      <p>ISBN tabanlı yapay zekâ eğitim lisanslama ve telif paylaşım platformu.</p>
+      <p>
+        Arka uç bağlantısı: <strong>{durum}</strong>
+      </p>
+    </main>
   );
 }
