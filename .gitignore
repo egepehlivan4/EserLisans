@@ -5,7 +5,7 @@ __pycache__/
 htmlcov/
 .venv/
 venv/
-.env
+backend/.env
 .idea/
 .vscode/
 node_modules/
