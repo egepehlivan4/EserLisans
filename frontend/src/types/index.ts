@@ -89,17 +89,33 @@ export interface TokenResponse {
   user: User;
 }
 
-export interface RegisterPayload {
+interface RegisterBasePayload {
   email: string;
   password: string;
   first_name: string;
   last_name: string;
-  role: 'publisher_staff' | 'author' | 'licensee';
   privacy_notice_accepted: boolean;
   pilot_consent_accepted: boolean;
-  organization?: OrganizationCreate | null;
-  invitation_token?: string | null;
 }
+
+export interface PublisherRegisterPayload extends RegisterBasePayload {
+  role: 'publisher_staff';
+  organization: OrganizationCreate;
+}
+
+export interface AuthorRegisterPayload extends RegisterBasePayload {
+  role: 'author';
+  invitation_token?: string;
+}
+
+export interface LicenseeRegisterPayload extends RegisterBasePayload {
+  role: 'licensee';
+}
+
+export type RegisterPayload =
+  | PublisherRegisterPayload
+  | AuthorRegisterPayload
+  | LicenseeRegisterPayload;
 
 // --- ESER YÖNETİMİ (WORKS) ---
 export interface IsbnLookupResponse {
