@@ -13,18 +13,18 @@ export function RegisterPage() {
     searchParams.get('invite') ||
     searchParams.get('token') ||
     '';
-  const [role, setRole] = useState<RegisterRole>(initialInvite ? 'author' : 'author');
+  const [role, setRole] = useState<RegisterRole>('author');
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
 
-  // Kurum alanları (Yayınevi için zorunlu, Lisans Alıcısı için isteğe bağlı)
+  // Yalnızca Yayınevi Yetkilisi rolü için zorunlu kurum alanları
   const [orgName, setOrgName] = useState('');
   const [taxOrMersis, setTaxOrMersis] = useState('');
   const [corporateEmail, setCorporateEmail] = useState('');
 
-  // Yazar davet kodu
+  // Yalnızca Yazar rolü için isteğe bağlı davet kodu
   const [invitationToken, setInvitationToken] = useState(initialInvite);
 
   // Onamlar
@@ -37,47 +37,103 @@ export function RegisterPage() {
   const { register } = useAuth();
   const navigate = useNavigate();
 
-  const showOrgFields = role === 'publisher_staff' || role === 'licensee';
-  const orgRequired = role === 'publisher_staff';
+  const isPublisherStaff = role === 'publisher_staff';
+
+  const handleRoleChange = (nextRole: RegisterRole) => {
+    if (nextRole === role) return;
+    setRole(nextRole);
+    setError('');
+    setOrgName('');
+    setTaxOrMersis('');
+    setCorporateEmail('');
+    setInvitationToken('');
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError('');
+
+    const trimmedFirstName = firstName.trim();
+    const trimmedLastName = lastName.trim();
+    const trimmedEmail = email.trim();
+
+    if (!trimmedFirstName || !trimmedLastName) {
+      setError('Ad ve soyad alanları zorunludur.');
+      return;
+    }
+
+    if (!trimmedEmail) {
+      setError('Geçerli bir e-posta adresi girmelisiniz.');
+      return;
+    }
+
+    if (password.length < 8 || password.length > 128) {
+      setError('Şifre 8 ile 128 karakter arasında olmalıdır.');
+      return;
+    }
 
     if (!privacyAccepted) {
       setError('Devam etmek için KVKK aydınlatma metni onayı zorunludur.');
       return;
     }
 
-    const hasAnyOrgField =
-      orgName.trim() || taxOrMersis.trim() || corporateEmail.trim();
+    let payload: RegisterPayload;
 
-    if (showOrgFields && hasAnyOrgField && (!orgName.trim() || !taxOrMersis.trim() || !corporateEmail.trim())) {
-      setError('Kurum bilgisi girerken tüm kurum alanlarını doldurmalısınız.');
-      return;
+    if (role === 'publisher_staff') {
+      const trimmedOrgName = orgName.trim();
+      const trimmedTaxOrMersis = taxOrMersis.trim();
+      const trimmedCorporateEmail = corporateEmail.trim();
+
+      if (trimmedOrgName.length < 2 || trimmedOrgName.length > 200) {
+        setError('Yayınevi / Kurum Adı 2 ile 200 karakter arasında olmalıdır.');
+        return;
+      }
+      if (trimmedTaxOrMersis.length < 10 || trimmedTaxOrMersis.length > 20) {
+        setError('Vergi / MERSİS No 10 ile 20 karakter arasında olmalıdır.');
+        return;
+      }
+      if (!trimmedCorporateEmail) {
+        setError('Kurumsal e-posta adresi zorunludur.');
+        return;
+      }
+
+      payload = {
+        email: trimmedEmail,
+        password,
+        first_name: trimmedFirstName,
+        last_name: trimmedLastName,
+        role: 'publisher_staff',
+        privacy_notice_accepted: privacyAccepted,
+        pilot_consent_accepted: pilotConsent,
+        organization: {
+          name: trimmedOrgName,
+          tax_or_mersis_no: trimmedTaxOrMersis,
+          corporate_email: trimmedCorporateEmail,
+        },
+      };
+    } else if (role === 'author') {
+      const trimmedInvite = invitationToken.trim();
+      payload = {
+        email: trimmedEmail,
+        password,
+        first_name: trimmedFirstName,
+        last_name: trimmedLastName,
+        role: 'author',
+        privacy_notice_accepted: privacyAccepted,
+        pilot_consent_accepted: pilotConsent,
+        ...(trimmedInvite ? { invitation_token: trimmedInvite } : {}),
+      };
+    } else {
+      payload = {
+        email: trimmedEmail,
+        password,
+        first_name: trimmedFirstName,
+        last_name: trimmedLastName,
+        role: 'licensee',
+        privacy_notice_accepted: privacyAccepted,
+        pilot_consent_accepted: pilotConsent,
+      };
     }
-
-    const payload: RegisterPayload = {
-      email: email.trim(),
-      password,
-      first_name: firstName.trim(),
-      last_name: lastName.trim(),
-      role,
-      privacy_notice_accepted: privacyAccepted,
-      pilot_consent_accepted: pilotConsent,
-      organization:
-        showOrgFields && (orgRequired || hasAnyOrgField)
-          ? {
-              name: orgName.trim(),
-              tax_or_mersis_no: taxOrMersis.trim(),
-              corporate_email: corporateEmail.trim(),
-            }
-          : null,
-      invitation_token:
-        role === 'author' && invitationToken.trim()
-          ? invitationToken.trim()
-          : null,
-    };
 
     setSubmitting(true);
     try {
@@ -116,7 +172,7 @@ export function RegisterPage() {
             <select
               id="reg-role"
               value={role}
-              onChange={(e) => setRole(e.target.value as RegisterRole)}
+              onChange={(e) => handleRoleChange(e.target.value as RegisterRole)}
             >
               <option value="author">Yazar</option>
               <option value="publisher_staff">Yayınevi Yetkilisi</option>
@@ -131,6 +187,7 @@ export function RegisterPage() {
                 id="reg-first-name"
                 type="text"
                 required
+                maxLength={100}
                 value={firstName}
                 onChange={(e) => setFirstName(e.target.value)}
                 placeholder="Adınız"
@@ -143,6 +200,7 @@ export function RegisterPage() {
                 id="reg-last-name"
                 type="text"
                 required
+                maxLength={100}
                 value={lastName}
                 onChange={(e) => setLastName(e.target.value)}
                 placeholder="Soyadınız"
@@ -162,17 +220,16 @@ export function RegisterPage() {
             />
           </div>
 
-          {showOrgFields && (
+          {isPublisherStaff && (
             <>
               <div className="form-group">
-                <label htmlFor="reg-org">
-                  Kurum / Yayınevi Adı {!orgRequired && '(İsteğe bağlı)'}
-                </label>
+                <label htmlFor="reg-org">Yayınevi / Kurum Adı</label>
                 <input
                   id="reg-org"
                   type="text"
-                  required={orgRequired}
+                  required
                   minLength={2}
+                  maxLength={200}
                   value={orgName}
                   onChange={(e) => setOrgName(e.target.value)}
                   placeholder="Örn: Anadolu Akademi Yayınları"
@@ -181,12 +238,12 @@ export function RegisterPage() {
 
               <div className="form-group">
                 <label htmlFor="reg-tax">
-                  Vergi No / MERSİS No (En az 10 hane)
+                  Vergi / MERSİS No (10-20 karakter)
                 </label>
                 <input
                   id="reg-tax"
                   type="text"
-                  required={orgRequired}
+                  required
                   minLength={10}
                   maxLength={20}
                   value={taxOrMersis}
@@ -200,7 +257,7 @@ export function RegisterPage() {
                 <input
                   id="reg-corp-email"
                   type="email"
-                  required={orgRequired}
+                  required
                   value={corporateEmail}
                   onChange={(e) => setCorporateEmail(e.target.value)}
                   placeholder="info@yayinevi.com"
@@ -231,6 +288,7 @@ export function RegisterPage() {
               type="password"
               required
               minLength={8}
+              maxLength={128}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="En az 8 karakter"
