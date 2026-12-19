@@ -176,15 +176,36 @@ def _create_invitation(
 
 
 def _send_invitation_email(email: str, work: Work, raw_token: str) -> None:
+    # Tablo 35: yayınevi adı, eser başlığı ve davet kodlu kayıt bağlantısı
     invite_url = f"{ayarlar().uygulama_adresi}/register?invitation_token={raw_token}"
     send_transactional_email(
         to_email=email,
         subject=f"EserLisans yazar daveti: {work.title}",
         body=(
-            f"'{work.title}' (ISBN: {work.isbn}) eseri için yazar olarak davet edildiniz. "
-            f"Kayıt olup koşulları incelemek için bağlantı: {invite_url}"
+            f"{_publisher_name(work)}, '{work.title}' (ISBN: {work.isbn}) eserinin yazarı olarak sizi "
+            "EserLisans'a davet etti.\n"
+            "Davet kodu 14 gün geçerlidir ve yalnızca bu e-posta adresiyle kullanılabilir.\n"
+            f"Kayıt bağlantısı: {invite_url}"
         ),
     )
+
+
+def _publisher_name(work: Work) -> str:
+    return work.publisher.name if work.publisher else "Yayınevi"
+
+
+def _notify_authors_for_approval(work: Work, authors: list[User], event_text: str) -> None:
+    """Tablo 35: eser kaydedildi ya da koşullar değişti → yayınevi adı, başlık, onay sayfası bağlantısı."""
+    for author in authors:
+        send_transactional_email(
+            to_email=author.email,
+            subject=f"Onayınızı bekleyen eser: {work.title}",
+            body=(
+                f"{_publisher_name(work)}, '{work.title}' (ISBN: {work.isbn}) eseri için {event_text}.\n"
+                "İzin seviyesi ve lisans koşullarını onaylayabilir ya da revizyon isteyebilirsiniz.\n"
+                f"Onay sayfası: {ayarlar().uygulama_adresi}/author"
+            ),
+        )
 
 
 def _ensure_work_visible(db: Session, work: Work, user: User) -> None:
@@ -433,15 +454,7 @@ def create_work(
     # İşlem bildirimleri (BFR-31)
     for invite_email, raw_token in sent_invites:
         _send_invitation_email(invite_email, work, raw_token)
-    for author, _ in resolved_authors:
-        send_transactional_email(
-            to_email=author.email,
-            subject=f"Onayınızı bekleyen eser kaydı: {work.title}",
-            body=(
-                f"'{work.title}' (ISBN: {work.isbn}) eseri yayınevi tarafından kaydedildi. "
-                "İzin seviyesi ve lisans koşullarını panelinizden onaylayabilir veya revizyon talep edebilirsiniz."
-            ),
-        )
+    _notify_authors_for_approval(work, [author for author, _ in resolved_authors], "eser kaydı oluşturdu")
 
     loaded = _load_work(db, work.id)
     assert loaded is not None
@@ -616,12 +629,9 @@ def propose_new_terms(
     )
     db.commit()
 
-    for link in work.author_links:
-        send_transactional_email(
-            to_email=link.author.email,
-            subject=f"Eser koşulları güncellendi (v{new_terms.version_no}): {work.title}",
-            body="Yayınevi yeni lisans koşulları önerdi. Lütfen panelinizden inceleyip kararınızı bildirin.",
-        )
+    _notify_authors_for_approval(
+        work, [link.author for link in work.author_links], f"yeni lisans koşulları önerdi ({new_terms.version_no}. sürüm)"
+    )
 
     loaded = _load_work(db, work.id)
     assert loaded is not None
