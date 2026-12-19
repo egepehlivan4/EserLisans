@@ -44,8 +44,9 @@ def calculate_revenue_shares(
     Yuvarlama kuralı (karar_ve_kurallar.md):
     1. platform = round(toplam * komisyon_orani, 2)
     2. yazar_havuzu = round((toplam - platform) * (author_share_pct / 100), 2)
-    3. yayinevi = toplam - platform - yazar_havuzu
-    Çoklu yazar varsa yazar havuzu split_percent oranında bölünür, son kuruş farkı son yazara yazılır.
+    3. her yazar = round(yazar_havuzu * split_percent / 100, 2)
+    4. yayinevi = toplam - platform - sum(yazarlar)
+    Çoklu yazarda bölmeden doğan kuruş farkı yayınevi payına yansır (FR-4.7.8, BR-7).
     """
     rate = commission_rate if commission_rate is not None else ayarlar().komisyon_orani
     total = _q2(Decimal(total_amount))
@@ -66,25 +67,18 @@ def calculate_revenue_shares(
     platform_amount = _q2(total * rate)
     distributable = total - platform_amount
     author_pool = _q2(distributable * author_pct / _HUNDRED)
-    publisher_amount = total - platform_amount - author_pool
 
     net_ratio = Decimal("1") - rate
     platform_share_percent = (rate * _HUNDRED).quantize(_PCT4, rounding=ROUND_HALF_UP)
     publisher_share_percent = (net_ratio * publisher_pct).quantize(_PCT4, rounding=ROUND_HALF_UP)
 
     allocations: list[AuthorShareAllocation] = []
-    allocated_author_total = Decimal("0.00")
-
-    for idx, (author_id, raw_split) in enumerate(author_splits):
+    for author_id, raw_split in author_splits:
         split_pct = Decimal(raw_split)
         eff_pct = (net_ratio * author_pct * split_pct / _HUNDRED).quantize(
             _PCT4, rounding=ROUND_HALF_UP
         )
-        if idx == len(author_splits) - 1:
-            amount = author_pool - allocated_author_total
-        else:
-            amount = _q2(author_pool * split_pct / _HUNDRED)
-            allocated_author_total += amount
+        amount = _q2(author_pool * split_pct / _HUNDRED)
         allocations.append(
             AuthorShareAllocation(
                 author_id=author_id,
@@ -93,6 +87,21 @@ def calculate_revenue_shares(
                 amount=amount,
             )
         )
+
+    # Yarım kuruş yukarı yuvarlama, çok küçük bedellerde yazar toplamını havuzun üstüne çıkarabilir
+    # (örn. havuz 0,03, iki yazar 0,02 + 0,02). Fazlalık son yazardan düşülür; yazarlar havuzu aşmaz.
+    excess = sum((a.amount for a in allocations), Decimal("0.00")) - author_pool
+    if excess > 0:
+        last = allocations[-1]
+        allocations[-1] = AuthorShareAllocation(
+            author_id=last.author_id,
+            split_percent=last.split_percent,
+            effective_share_percent=last.effective_share_percent,
+            amount=last.amount - excess,
+        )
+
+    # Yayınevi kalan tutarı alır: bütün payların toplamı bedele kuruşu kuruşuna eşittir (BR-7).
+    publisher_amount = total - platform_amount - sum((a.amount for a in allocations), Decimal("0.00"))
 
     return RevenueBreakdown(
         total_amount=total,
@@ -103,12 +112,14 @@ def calculate_revenue_shares(
         author_allocations=allocations,
     )
 
+
 def publisher_amount_for(
     *, fee_amount: Decimal, author_share_pct: Decimal, commission_rate: Decimal | None = None
 ) -> Decimal:
     """Verilen bedel ve yazar payıyla yapılacak bir lisansta yayınevine düşecek tutar (FR-4.4.5).
 
-    Yayınevi payı yazar sayısından bağımsızdır: bedel − komisyon − yazar havuzu.
+    Tek yazarlı hesaptır (bedel − komisyon − yazar havuzu); çoklu yazarda havuzun bölünmesinden
+    doğan kuruş farkı yayınevine eklendiğinden gerçek tutar birkaç kuruş fazla olabilir.
     """
     rate = commission_rate if commission_rate is not None else ayarlar().komisyon_orani
     total = _q2(Decimal(fee_amount))
