@@ -331,3 +331,81 @@ def test_author_selection_rules_on_work_registration(
     ok = register([{"email": "KAYITLI@yazar.com", "split_percent": "100"}])
     assert ok.status_code == 201, ok.text
     assert ok.json()["authors"][0]["author_id"] == author.id
+
+
+@pytest.mark.parametrize(
+    "terms_patch,expected",
+    [
+        ({"fee_amount": "0"}, 201),
+        ({"fee_amount": "9999999999.99"}, 201),
+        ({"fee_amount": "10000000000.00"}, 422),
+        ({"fee_amount": "10.001"}, 422),
+        ({"fee_amount": "-1"}, 422),
+        ({"duration_months": 1}, 201),
+        ({"duration_months": 120}, 201),
+        ({"duration_months": 0}, 422),
+        ({"duration_months": 121}, 422),
+        ({"author_share_pct": "0", "publisher_share_pct": "100"}, 201),
+        ({"author_share_pct": "100", "publisher_share_pct": "0"}, 201),
+        ({"author_share_pct": "50.555", "publisher_share_pct": "49.445"}, 422),
+        ({"author_share_pct": "60", "publisher_share_pct": "30"}, 422),
+    ],
+)
+def test_terms_boundary_values(
+    client: TestClient,
+    db_session: Session,
+    approved_publisher_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+    terms_patch: dict,
+    expected: int,
+):
+    """FR-4.3.2, FR-4.3.4, FR-4.3.5 ve Tablo 37 sınır değerleri."""
+    monkeypatch.setattr(isbn_service, "_fetch_google_books", lambda isbn: None)
+    monkeypatch.setattr(isbn_service, "_fetch_open_library", lambda isbn: None)
+    author = _create_author(db_session, "sinir@yazar.com", "Sınır", "Yazar")
+    pub_h = auth_headers(client, approved_publisher_user.email, "Yayinevi123!")
+    terms = {
+        "permission_level": "commercial_included",
+        "fee_amount": "100",
+        "duration_months": 12,
+        "author_share_pct": "60",
+        "publisher_share_pct": "40",
+        **terms_patch,
+    }
+    resp = client.post(
+        "/api/works",
+        headers=pub_h,
+        json={
+            "isbn": "9780306406157",
+            "title": "Sınır Değerleri",
+            "authors": [{"author_code": author.author_code, "split_percent": "100"}],
+            "terms": terms,
+        },
+    )
+    assert resp.status_code == expected, resp.text
+
+
+def test_terms_default_permission_and_duration(
+    client: TestClient,
+    db_session: Session,
+    approved_publisher_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """FR-4.3.1 ve FR-4.3.4: izin belirtilmezse 'Kullanılamaz', süre belirtilmezse 36 ay."""
+    monkeypatch.setattr(isbn_service, "_fetch_google_books", lambda isbn: None)
+    monkeypatch.setattr(isbn_service, "_fetch_open_library", lambda isbn: None)
+    author = _create_author(db_session, "varsayilan@yazar.com", "Varsayılan", "Yazar")
+    pub_h = auth_headers(client, approved_publisher_user.email, "Yayinevi123!")
+    resp = client.post(
+        "/api/works",
+        headers=pub_h,
+        json={
+            "isbn": "9780306406157",
+            "title": "Varsayılanlar",
+            "authors": [{"author_code": author.author_code, "split_percent": "100"}],
+            "terms": {"author_share_pct": "60", "publisher_share_pct": "40"},
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["current_terms"]["permission_level"] == "unavailable"
+    assert resp.json()["current_terms"]["duration_months"] == 36
