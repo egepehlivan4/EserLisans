@@ -45,17 +45,22 @@ Compose üzerinden elle denenenler: `http://localhost` → 301 → `https://loca
 | `019951d` | M2 Yönetici talep, kullanım raporu, lisans raporu/CSV göremez; görünmeyen talep 404; audit'te bedel/pay yöneticiye "[gizli]"; rapor sırası ve talep listesinde rapor sayısı | 4.8.1, 4.8.4, 4.9.3, 4.9.4, 4.10.5, 4.11.4 |
 | `36cbb83` | M7 Dockerfile'lar, Nginx (80→443, HSTS, başlıklar, öz imzalı sertifika), tam Compose (migrate, scheduler, restart), JWT anahtarı zorunlu ve `.env`'de, README | NFR-KAL-6/11, NFR-GUV-2/4/7 |
 | `e17c391` | PostgreSQL'e özgü testler (satır kilidi, audit tetikleyicisi, kısmi benzersizler) | 4.6.10, 4.10.4, 4.7.11, 4.3.9 |
+| `c6a4d87` | M6a Belirteç `sessionStorage`'da; "Çıkış" belirteci silip girişe yönlendirir | 4.1.17 |
+| `233ea6d` | M6b 401 gelince oturum kapanır, giriş sayfası "Oturumunuzun süresi doldu" der | 4.1.16 |
+| `39f8294` | M6c Ağ hatası ve 502/503/504'te "Sunucuya ulaşılamadı. Bağlantınızı kontrol edip yeniden deneyin."; form verileri korunur | 4.13.2 |
+| `06e279f` | M6d Role göre sol menü; üstte ad, rol, kurum ya da Yazar ID; 768 px altında menü sayfanın üstünde (masaüstü ve 390 px ekran görüntüsüyle denetlendi) | UI-1 |
+| `efea1fa` | M6e Doğrulama hataları Türkçe ve alan bazlı (`errors: [{field, label, message}]`); teknik hata kodu gösterilmez | 4.13.1, UI-3 |
+| `25402b4` | L1 CSV: FR-4.11.2 sütunları, `;` ayırıcı, ondalıkta virgül, UTF-8 BOM, Türkçe başlık/değer, `eserlisans-lisans-raporu-YYYY-AA-GG.csv` | 4.11.2, 4.11.3 |
+| `60f85d3` | M5 E-postalar Tablo 35'e göre: yayınevi adı, sayfa bağlantıları, ret gerekçesi, ücretsiz lisansta da aktifleşme bildirimi | 4.12.1 |
 
 ### 0.3 Bilinen eksikler (yapılmadı)
 
-Neden: süre. Kullanıcının belirlediği sıra (önce Yüksek, sonra M1, M2, M7) tamamlandı; aşağıdakiler sırada sonra geliyordu.
+Neden: süre. Kullanıcının belirlediği sıra (Yüksek → M1, M2, M7 → M6 → L1 → M5) tamamlandı; aşağıdakiler kapsam dışında kaldı.
 
 | # | Eksik | İsterler | Etki |
 |---|---|---|---|
-| M6 | Ön yüz: token `localStorage`'da (rapor `sessionStorage` diyor); 401'de girişe yönlendirme yok; "Sunucuya ulaşılamadı…" mesajı yok; Pydantic 422 mesajları İngilizce; sol rol menüsü yok (üst başlık + sekmeler) | 4.1.16, 4.1.17, 4.13.1, 4.13.2, UI-1, UI-3 | Orta — işlev çalışıyor, sunum/oturum davranışı rapordan farklı |
-| M5 | E-postalar Tablo 35'e tam uymuyor: yeni eklenenler (askıya alma, revizyon, günlük görev, hoş geldin) Türkçe ve bağlantılı; eser kaydı, lisans talebi kararları gibi eski e-postalarda bağlantı yok, bazı konular sade değil | 4.12.1 | Düşük–Orta |
-| L1 | CSV: yazar, lisans alıcısı, izin seviyesi sütunları yok; başlıklar İngilizce; `,` ayırıcı ve `.` ondalık; dosya adı rapordaki gibi değil (yöneticiye kapatma M2'de yapıldı) | 4.11.2, 4.11.3 | Düşük |
-| M3 | Kullanım raporu mesaj metinleri rapordakiyle birebir değil (sıra ve yönetici kısıtı M2'de yapıldı) | 4.9.1 | Düşük |
+| — | Doğrulama mesajları formun üstündeki hata kutusunda alan adıyla listeleniyor; her alanın altında ayrı gösterilmiyor (UI-3 iki yolu da kabul ediyor). Arka ucun bazı 409 mesajlarında İngilizce durum adı geçiyor (ör. "mevcut durum: awaiting_payment") | UI-3 | Düşük |
+| M3 | Kullanım raporu mesaj metinleri rapordakiyle birebir değil (sıra ve yönetici kısıtı yapıldı) | 4.9.1 | Düşük |
 | M4 | İşlem geçmişi olay listesi bütünüyle Tablo 32'ye göre denetlenmedi (askıya alma, yeniden açma, davet kabulü, ödeme zaman aşımı eklendi) | 4.10.1 | Düşük |
 | — | Talepte her yazarın kararı adıyla ön yüzde gösterilmiyor (veri API'de var) | 4.8.2 | Düşük |
 | — | Yazarın onay listesi yalnızca bekleyenlere süzülmüyor | 4.4.1 | Düşük |
@@ -64,9 +69,9 @@ Neden: süre. Kullanıcının belirlediği sıra (önce Yüksek, sonra M1, M2, M
 
 ### 0.4 Varsayımlar ve sınırlamalar (bilinçli kararlar)
 
-- **Askıdaki yayınevi (H7, BR-1):** Raporda "yayınevi askıda" kurum düzeyinde tanımlı, ama askıya alma hesap düzeyinde. Varsayım: kurumun **aktif Yayınevi Yetkilisi kalmadıysa** yayınevi askıda sayılır; eserleri aramada görünmez, talep alınamaz. Kurumda birden çok yetkili varsa biri askıdayken eserler görünmeye devam eder.
+- **Askıdaki yayınevi (H7, BR-1, FR-4.2.11) — varsayım, ekip onayladı:** Raporda "yayınevi askıda" kurum düzeyinde geçiyor, ama askıya alma hesap düzeyinde yapılıyor. Varsayım: kurumun **aktif Yayınevi Yetkilisi hesabı kalmadıysa** yayınevi askıda sayılır; eserleri aramada görünmez ve talep alınamaz (BR-1). Askıdaki yetkili giriş yapamadığı için eser de kaydedemez (FR-4.2.11). Kurumda birden çok yetkili varsa biri askıdayken eserler görünmeye devam eder. Bu yorum BR-1 ve FR-4.2.11 ile tutarlı kabul edildi.
 - **Yuvarlama (Soru 1 cevabı):** Her yazar payı ayrı yuvarlanır, yayınevi kalanı alır. Çok küçük bedellerde (örn. 0,04 TL) yarım kuruş yukarı yuvarlama yazar toplamını havuzun üstüne çıkarabildiği için fazlalık son yazardan düşülür (test: B7 çok yazarlı 6. senaryo).
-- **Giriş hız sınırı bellekte:** Sayaçlar süreç belleğinde; bu yüzden arka uç **tek uvicorn süreciyle** çalışıyor (iki worker'da sınır ikiye bölünüyordu — Compose testinde bulundu ve düzeltildi). Arka uç yeniden başlarsa sayaçlar sıfırlanır. Ölçeklemek için paylaşılan bir sayaç (veritabanı/Redis) gerekir.
+- **Tek arka uç süreci (bilinen kısıt, README'de de yazılı):** Giriş hız sınırı sayaçları süreç belleğinde; bu yüzden arka uç **tek uvicorn süreciyle** çalışıyor (iki worker'da sınır ikiye bölünüyordu — Compose testinde bulundu ve düzeltildi). Pilot ölçeği (20 eşzamanlı kullanıcı, NFR-PER-6) için yeterli. Arka uç yeniden başlarsa sayaçlar sıfırlanır. Ölçeklemek için paylaşılan bir sayaç (PostgreSQL/Redis) gerekir.
 - **Gerçek IP:** `get_client_ip` `X-Forwarded-For`'un ilk değerini kullanıyor. Compose'da Nginx bu başlığı istemci değeriyle **ezdiği** için güvenli; arka uç doğrudan (Nginx'siz) açılırsa başlık sahtelenebilir.
 - **`/api/licenses/expire-overdue`:** Yönetici için elle tetikleme ucu duruyor (yalnızca sayı döndürüyor, iş verisi göstermiyor). Asıl iş `scheduler` servisinde. BR-10'a sıkı yorumla kaldırılabilir.
 - **Yerel veritabanı şifresi:** `config.py`'deki `DATABASE_URL` varsayılanı yalnızca yerel geliştirme adresi (Compose'da `.env`'den gelir). JWT anahtarının kodda varsayılanı kaldırıldı.

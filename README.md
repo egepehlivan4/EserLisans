@@ -50,6 +50,13 @@ Ardından https://localhost açılır (http://localhost otomatik olarak HTTPS'e 
 - SMTP ayarlanmazsa e-postalar gönderilmez, `docker compose logs backend` içine yazılır.
 - Gizli değerler yalnızca `.env` dosyasındadır; `.env` git'e eklenmez.
 
+### Bilinen kısıt: tek arka uç süreci
+
+Arka uç tek uvicorn süreciyle çalışır. Giriş hız sınırı (FR-4.1.13, 5 dakikada 10 deneme) süreç belleğinde
+tutulduğu için birden çok worker her biri ayrı sayar ve sınır etkisizleşir. Pilot ölçeği için (en çok 20
+eşzamanlı kullanıcı, NFR-PER-6) tek süreç yeterlidir. Arka uç yeniden başlarsa hız sınırı sayaçları sıfırlanır.
+Daha büyük ölçekte sayaç paylaşılan bir depoya (PostgreSQL ya da Redis) taşınmalı, sonra worker sayısı artırılmalıdır.
+
 ### Pilot sunucusu (A-7)
 
 Pilot sunucusunda alan adı **DuckDNS** ile alınır (`<ad>.duckdns.org`) ve sertifika **Let's Encrypt** ile
