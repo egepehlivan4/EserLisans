@@ -283,6 +283,12 @@ export interface RevenueSummaryResponse {
   items: RevenueShare[];
 }
 
+export interface InvitationInfo {
+  email: string;
+  work_title: string;
+  publisher_name: string;
+}
+
 export interface AccountListItem {
   id: number;
   first_name: string;

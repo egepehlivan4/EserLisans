@@ -4,7 +4,7 @@ import hashlib
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import get_current_user
 from app.core.audit import get_client_ip, record_audit
@@ -17,11 +17,17 @@ from app.core.security import (
     verify_password,
 )
 from app.database import get_db
-from app.models.catalog import WorkAuthor
+from app.models.catalog import Work, WorkAuthor
 from app.config import ayarlar
 from app.models.enums import InvitationStatus, OrganizationType, UserRole
 from app.models.identity import Invitation, Organization, User
-from app.schemas.auth import LoginRequest, RegisterRequest, TokenResponse, UserResponse
+from app.schemas.auth import (
+    InvitationInfoResponse,
+    LoginRequest,
+    RegisterRequest,
+    TokenResponse,
+    UserResponse,
+)
 
 router = APIRouter(prefix="/api/auth", tags=["Kimlik ve Yetkilendirme"])
 
@@ -31,7 +37,49 @@ ROLE_LABELS_TR: dict[UserRole, str] = {
     UserRole.LICENSEE: "Lisans Alıcısı",
     UserRole.ADMIN: "Sistem Yöneticisi",
 }
+INVALID_INVITATION_MESSAGE = "Davet bulunamadı, süresi doldu ya da daha önce kullanıldı."
+INVITATION_EMAIL_MISMATCH_MESSAGE = (
+    "Bu davet kodu yalnızca davetin gönderildiği e-posta adresiyle kullanılabilir."
+)
 SUSPENDED_LOGIN_MESSAGE = "Hesabınız askıya alınmıştır. Ayrıntı için destek adresine yazın."
+
+
+def _hash_invitation_token(raw_token: str) -> str:
+    return hashlib.sha256(raw_token.strip().encode("utf-8")).hexdigest()
+
+
+def _find_usable_invitation(db: Session, raw_token: str, now: datetime) -> Invitation:
+    """Bekleyen ve süresi dolmamış daveti döndürür; değilse A2 hatası (FR-4.1.9, BR-11)."""
+    invitation = db.scalar(
+        select(Invitation)
+        .where(Invitation.token_hash == _hash_invitation_token(raw_token))
+        .options(selectinload(Invitation.work).selectinload(Work.publisher))
+    )
+    if (
+        invitation is None
+        or invitation.status != InvitationStatus.PENDING
+        or _as_utc(invitation.expires_at) < now
+    ):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=INVALID_INVITATION_MESSAGE)
+    return invitation
+
+
+def _as_utc(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+@router.get(
+    "/invitations/{token}",
+    response_model=InvitationInfoResponse,
+    summary="Davet bağlantısındaki yayınevi, eser ve e-postayı gösterir (UC-01 A1)",
+)
+def get_invitation_info(token: str, db: Session = Depends(get_db)) -> InvitationInfoResponse:
+    invitation = _find_usable_invitation(db, token, datetime.now(timezone.utc))
+    return InvitationInfoResponse(
+        email=invitation.email,
+        work_title=invitation.work.title,
+        publisher_name=invitation.work.publisher.name,
+    )
 
 
 def _unique_author_code(db: Session) -> str:
@@ -64,6 +112,21 @@ def register(
 
     now = datetime.now(timezone.utc)
     org: Organization | None = None
+
+    # Davet kodu hesap açılmadan önce doğrulanır (FR-4.1.9, A2): hatada hesap açılmaz.
+    invitation: Invitation | None = None
+    if payload.invitation_token and payload.invitation_token.strip():
+        if payload.role != UserRole.AUTHOR:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Davet kodu yalnızca Yazar kaydında kullanılabilir.",
+            )
+        invitation = _find_usable_invitation(db, payload.invitation_token, now)
+        if invitation.email.lower() != normalized_email:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=INVITATION_EMAIL_MISMATCH_MESSAGE,
+            )
 
     if payload.organization is not None:
         existing_org = db.scalar(
@@ -109,30 +172,32 @@ def register(
     db.add(user)
     db.flush()
 
-    # Davetli yazar kaydoluyorsa bekleyen davetini otomatik kabul et ve esere bağla
-    if payload.role == UserRole.AUTHOR and payload.invitation_token:
-        token_hash = hashlib.sha256(payload.invitation_token.encode("utf-8")).hexdigest()
-        invitation = db.scalar(
+    # FR-4.1.8: Geçerli davetle kayıt olan yazar davet edildiği esere davetteki pay oranıyla bağlanır.
+    # A1: Aynı adrese gönderilmiş, süresi dolmamış diğer davetler de kabul edilir (BR-11: e-posta eşleşiyor).
+    if invitation is not None:
+        same_email_invites = db.scalars(
             select(Invitation).where(
-                Invitation.token_hash == token_hash,
+                func.lower(Invitation.email) == normalized_email,
                 Invitation.status == InvitationStatus.PENDING,
             )
-        )
-        if invitation is not None:
-            if invitation.expires_at.replace(tzinfo=timezone.utc) < now:
-                invitation.status = InvitationStatus.EXPIRED
-            elif invitation.email.lower() == normalized_email:
-                invitation.status = InvitationStatus.ACCEPTED
-                invitation.accepted_user_id = user.id
-                already_linked = db.get(WorkAuthor, (invitation.work_id, user.id))
-                if already_linked is None:
-                    db.add(
-                        WorkAuthor(
-                            work_id=invitation.work_id,
-                            author_id=user.id,
-                            split_percent=invitation.split_percent,
-                        )
-                    )
+        ).all()
+        for inv in same_email_invites:
+            if _as_utc(inv.expires_at) < now:
+                continue
+            inv.status = InvitationStatus.ACCEPTED
+            inv.accepted_user_id = user.id
+            if db.get(WorkAuthor, (inv.work_id, user.id)) is None:
+                db.add(WorkAuthor(work_id=inv.work_id, author_id=user.id, split_percent=inv.split_percent))
+            record_audit(
+                db,
+                actor_user_id=user.id,
+                action="invitation.accepted",
+                entity_type="invitation",
+                entity_id=inv.id,
+                old_value={"status": InvitationStatus.PENDING.value},
+                new_value={"status": InvitationStatus.ACCEPTED.value, "work_id": inv.work_id},
+                ip_address=get_client_ip(request),
+            )
 
     record_audit(
         db,

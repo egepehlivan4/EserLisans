@@ -278,3 +278,90 @@ def test_admin_cannot_suspend_admin(client: TestClient, admin_user: User):
         f"/api/admin/accounts/{admin_user.id}/suspend", headers=admin_h, json={"reason": "deneme"}
     )
     assert resp.status_code == 409
+
+
+def _invite_author(client: TestClient, publisher: User, monkeypatch, isbn: str, email: str) -> tuple[int, str]:
+    """Kayıtlı olmayan yazara davetli eser kaydeder; (eser id, ham davet kodu) döndürür."""
+    from app.routers import works as works_router
+    from app.services import isbn_service
+
+    monkeypatch.setattr(isbn_service, "_fetch_google_books", lambda x: None)
+    monkeypatch.setattr(isbn_service, "_fetch_open_library", lambda x: None)
+    tokens: list[str] = []
+    monkeypatch.setattr(works_router, "_send_invitation_email", lambda e, w, t: tokens.append(t))
+    pub_h = auth_headers(client, publisher.email, "Yayinevi123!")
+    resp = client.post(
+        "/api/works",
+        headers=pub_h,
+        json={"isbn": isbn, "title": "Davetli Eser", "authors": [{"email": email, "split_percent": "100"}]},
+    )
+    assert resp.status_code == 201, resp.text
+    return resp.json()["id"], tokens[0]
+
+
+def _author_payload(email: str, token: str) -> dict:
+    return {
+        "email": email,
+        "password": "DavetliYazar123!",
+        "first_name": "Davetli",
+        "last_name": "Yazar",
+        "role": "author",
+        "privacy_notice_accepted": True,
+        "invitation_token": token,
+    }
+
+
+def test_invitation_info_and_acceptance_is_audited(
+    client: TestClient, approved_publisher_user: User, db_session: Session, monkeypatch
+):
+    """UC-01 A1, FR-4.1.8: davet bilgisi gösterilir; kabul işlem geçmişine yazılır."""
+    work_id, token = _invite_author(client, approved_publisher_user, monkeypatch, "9780306406157", "davetli@test.com")
+    info = client.get(f"/api/auth/invitations/{token}")
+    assert info.status_code == 200
+    assert info.json() == {
+        "email": "davetli@test.com",
+        "work_title": "Davetli Eser",
+        "publisher_name": "Gazi Yayınevi",
+    }
+    reg = client.post("/api/auth/register", json=_author_payload("davetli@test.com", token))
+    assert reg.status_code == 201, reg.text
+    assert db_session.scalar(select(AuditLog).where(AuditLog.action == "invitation.accepted")) is not None
+
+    # Tek kullanım (BR-11): ikinci kullanım ve bilgi sorgusu A2 mesajıyla reddedilir
+    again = client.post("/api/auth/register", json=_author_payload("baska@test.com", token))
+    assert again.status_code == 422
+    assert again.json()["detail"] == "Davet bulunamadı, süresi doldu ya da daha önce kullanıldı."
+    assert client.get(f"/api/auth/invitations/{token}").status_code == 422
+
+
+def test_invitation_rejected_for_other_email_unknown_or_expired_code(
+    client: TestClient, approved_publisher_user: User, db_session: Session, monkeypatch
+):
+    """FR-4.1.9: başka e-posta, bilinmeyen ve 14 günü geçmiş kod reddedilir; hesap açılmaz."""
+    from datetime import datetime, timedelta, timezone
+
+    from app.models.identity import Invitation
+
+    _, token = _invite_author(client, approved_publisher_user, monkeypatch, "9780306406157", "asil@test.com")
+
+    wrong_email = client.post("/api/auth/register", json=_author_payload("sahte@test.com", token))
+    assert wrong_email.status_code == 422
+    assert wrong_email.json()["detail"] == (
+        "Bu davet kodu yalnızca davetin gönderildiği e-posta adresiyle kullanılabilir."
+    )
+    assert db_session.scalar(select(User).where(User.email == "sahte@test.com")) is None
+
+    unknown = client.post("/api/auth/register", json=_author_payload("asil@test.com", "yok-boyle-kod"))
+    assert unknown.status_code == 422
+    assert unknown.json()["detail"] == "Davet bulunamadı, süresi doldu ya da daha önce kullanıldı."
+
+    inv = db_session.scalar(select(Invitation).where(Invitation.email == "asil@test.com"))
+    inv.expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    db_session.commit()
+    expired = client.post("/api/auth/register", json=_author_payload("asil@test.com", token))
+    assert expired.status_code == 422
+    assert expired.json()["detail"] == "Davet bulunamadı, süresi doldu ya da daha önce kullanıldı."
+
+    # Davet koduyla Yazar dışında rol açılamaz
+    as_licensee = {**_author_payload("asil@test.com", token), "role": "licensee"}
+    assert client.post("/api/auth/register", json=as_licensee).status_code == 422

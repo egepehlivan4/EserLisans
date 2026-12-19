@@ -92,3 +92,11 @@ class AccountStatusChangeRequest(BaseModel):
     """Askıya alma / yeniden açma gerekçesi (FR-4.1.15). Boşluk kontrolü uç noktada yapılır."""
 
     reason: str = Field(default="", max_length=1000)
+
+
+class InvitationInfoResponse(BaseModel):
+    """Davet bağlantısıyla kayıtta gösterilen bilgiler (UC-01 A1)."""
+
+    email: str
+    work_title: str
+    publisher_name: str
