@@ -164,7 +164,7 @@ def test_maker_checker_approval_revision_unavailable_and_turkish_search(
 
     # Onaylanmadan lisans alıcısı göremez (BFR-12, BFR-14)
     assert client.get("/api/works", headers=licensee_headers).json() == []
-    assert client.get(f"/api/works/{work_id}", headers=licensee_headers).status_code == 403
+    assert client.get(f"/api/works/{work_id}", headers=licensee_headers).status_code == 404
 
     # Yazar revizyon talep eder (SCRUM-45 / BFR-10)
     rev_resp = client.post(
@@ -489,3 +489,118 @@ def test_turkish_formatting_helpers():
     assert format_date_tr(date(2026, 12, 1)) == "01.12.2026"
     # 31.12 23:30 UTC → İstanbul'da 01.01
     assert format_date_tr(datetime(2026, 12, 31, 21, 30, tzinfo=timezone.utc)) == "01.01.2027"
+
+
+def _seed_licensable_works(db: Session, publisher: User, author: User, titles: list[str]) -> list[int]:
+    """Doğrudan ORM ile onaylı, lisansa açık eserler oluşturur (arama testleri için)."""
+    from decimal import Decimal
+
+    from app.isbn import isbn13_check_digit
+    from app.models.catalog import LicenseTerms, Work, WorkAuthor
+    from app.models.enums import PermissionLevel, TermsStatus, WorkMetadataSource, WorkStatus
+
+    ids = []
+    for idx, title in enumerate(titles):
+        base = f"978000{idx:06d}"
+        work = Work(
+            isbn=base + isbn13_check_digit(base),
+            title=title,
+            publisher_org_id=publisher.organization_id,
+            metadata_source=WorkMetadataSource.MANUAL,
+            status=WorkStatus.LICENSABLE,
+            registered_by_user_id=publisher.id,
+        )
+        db.add(work)
+        db.flush()
+        db.add(WorkAuthor(work_id=work.id, author_id=author.id, split_percent=Decimal("100")))
+        db.add(
+            LicenseTerms(
+                work_id=work.id, version_no=1, permission_level=PermissionLevel.COMMERCIAL_INCLUDED,
+                fee_amount=Decimal("100"), duration_months=12, author_share_pct=Decimal("60"),
+                publisher_share_pct=Decimal("40"), status=TermsStatus.APPROVED,
+                proposed_by_user_id=publisher.id,
+            )
+        )
+        ids.append(work.id)
+    db.commit()
+    return ids
+
+
+def test_search_sorted_by_title_with_default_and_max_limit(
+    client: TestClient, db_session: Session, approved_publisher_user: User
+):
+    """FR-4.5.4: başlığa göre sıralı; varsayılan 50, istekle en çok 200 sonuç."""
+    author = _create_author(db_session, "cok@yazar.com", "Çok", "Eser")
+    titles = [f"Eser {i:03d}" for i in range(55, 0, -1)] + ["Çağdaş Türk Dili", "Zaman"]
+    _seed_licensable_works(db_session, approved_publisher_user, author, titles)
+    _create_licensee(db_session)
+    lic_h = auth_headers(client, "alici@nlp.com", "AliciSifre123!")
+
+    default = client.get("/api/works", headers=lic_h).json()
+    assert len(default) == 50
+    assert [w["title"] for w in default[:3]] == ["Çağdaş Türk Dili", "Eser 001", "Eser 002"]
+    all_rows = client.get("/api/works?limit=200", headers=lic_h).json()
+    assert len(all_rows) == 57
+    assert all_rows[-1]["title"] == "Zaman"
+    assert client.get("/api/works?limit=201", headers=lic_h).status_code == 422
+
+
+def test_search_isbn_with_dashes_and_literal_wildcards(
+    client: TestClient, db_session: Session, approved_publisher_user: User
+):
+    """FR-4.5.3, FR-4.5.5: tireli ISBN tam eşleşme; % ve _ joker değil düz karakterdir."""
+    author = _create_author(db_session, "joker@yazar.com", "Joker", "Yazar")
+    ids = _seed_licensable_works(db_session, approved_publisher_user, author, ["Yüzde %50 Kitap", "Alt_Çizgi", "Düz"])
+    _create_licensee(db_session)
+    lic_h = auth_headers(client, "alici@nlp.com", "AliciSifre123!")
+    isbn = client.get(f"/api/works/{ids[0]}", headers=lic_h).json()["isbn"]
+    dashed = f"{isbn[:3]}-{isbn[3:6]}-{isbn[6:12]}-{isbn[12]}"
+    assert [w["id"] for w in client.get("/api/works", headers=lic_h, params={"isbn": dashed}).json()] == [ids[0]]
+    assert [w["title"] for w in client.get("/api/works", headers=lic_h, params={"q": "%"}).json()] == ["Yüzde %50 Kitap"]
+    assert [w["title"] for w in client.get("/api/works", headers=lic_h, params={"q": "_"}).json()] == ["Alt_Çizgi"]
+
+
+def test_licensee_view_hides_shares_and_admin_sees_no_works(
+    client: TestClient, db_session: Session, approved_publisher_user: User, admin_user: User
+):
+    """FR-4.5.6, FR-4.5.7: alıcıya pay ve e-posta yok; Sistem Yöneticisi eser göremez."""
+    author = _create_author(db_session, "gizli@yazar.com", "Gizli", "Yazar")
+    [work_id] = _seed_licensable_works(db_session, approved_publisher_user, author, ["Gizlilik"])
+    _create_licensee(db_session)
+    lic_h = auth_headers(client, "alici@nlp.com", "AliciSifre123!")
+    detail = client.get(f"/api/works/{work_id}", headers=lic_h).json()
+    assert detail["authors"][0]["email"] is None
+    assert detail["authors"][0]["split_percent"] is None
+    assert detail["current_terms"]["author_share_pct"] is None
+    assert detail["current_terms"]["approvals"] == []
+    assert detail["terms_versions"] == []
+    assert detail["current_terms"]["fee_amount"] == "100.00"
+
+    pub_h = auth_headers(client, approved_publisher_user.email, "Yayinevi123!")
+    assert client.get(f"/api/works/{work_id}", headers=pub_h).json()["current_terms"]["author_share_pct"] == "60.00"
+
+    admin_h = auth_headers(client, admin_user.email, "AdminSifre123!")
+    assert client.get("/api/works", headers=admin_h).status_code == 403
+    assert client.get(f"/api/works/{work_id}", headers=admin_h).status_code == 404
+
+
+def test_suspended_publisher_works_hidden_from_licensees(
+    client: TestClient, db_session: Session, approved_publisher_user: User
+):
+    """FR-4.5.1, BR-1: yayınevi hesabı askıdaysa eser listelenmez ve talep edilemez."""
+    author = _create_author(db_session, "aski@yazar.com", "Askı", "Yazar")
+    [work_id] = _seed_licensable_works(db_session, approved_publisher_user, author, ["Askıdaki Yayınevi"])
+    _create_licensee(db_session)
+    lic_h = auth_headers(client, "alici@nlp.com", "AliciSifre123!")
+    assert len(client.get("/api/works", headers=lic_h).json()) == 1
+
+    approved_publisher_user.is_active = False
+    db_session.commit()
+    assert client.get("/api/works", headers=lic_h).json() == []
+    assert client.get(f"/api/works/{work_id}", headers=lic_h).status_code == 404
+    req = client.post(
+        "/api/license-requests",
+        headers=lic_h,
+        json={"work_id": work_id, "intended_use": "commercial", "purpose_description": "Model eğitimi amaçlı talep."},
+    )
+    assert req.status_code == 409

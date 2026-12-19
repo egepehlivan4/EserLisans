@@ -139,8 +139,8 @@ export interface WorkAuthor {
   author_code: string | null;
   first_name: string;
   last_name: string;
-  email: string;
-  split_percent: DecimalValue;
+  email: string | null;
+  split_percent: DecimalValue | null;
 }
 
 export interface Invitation {
@@ -173,8 +173,8 @@ export interface LicenseTerms {
   fee_amount: DecimalValue;
   currency: string;
   duration_months: number;
-  author_share_pct: DecimalValue;
-  publisher_share_pct: DecimalValue;
+  author_share_pct: DecimalValue | null;
+  publisher_share_pct: DecimalValue | null;
   status: TermsStatus;
   proposed_by_user_id: number;
   revision_note: string | null;
