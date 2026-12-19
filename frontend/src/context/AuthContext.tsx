@@ -5,7 +5,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { apiFetch, clearToken, getToken, setToken } from '../api/client';
+import { UNAUTHORIZED_EVENT, apiFetch, clearToken, getToken, setToken } from '../api/client';
 import type { RegisterPayload, TokenResponse, User } from '../types';
 
 interface AuthContextType {
@@ -14,6 +14,8 @@ interface AuthContextType {
   login: (email: string, password: string) => Promise<User>;
   register: (payload: RegisterPayload) => Promise<User>;
   logout: () => void;
+  // FR-4.1.16: oturum süresi dolduğu için girişe dönüldüyse giriş sayfası bilgi gösterir
+  sessionExpired: boolean;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -21,6 +23,18 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState<boolean>(() => Boolean(getToken()));
+  const [sessionExpired, setSessionExpired] = useState(false);
+
+  // Herhangi bir istekte 401 gelirse kullanıcı düşürülür; ProtectedRoute girişe yönlendirir
+  useEffect(() => {
+    // Olay yalnızca belirteçli bir istek 401 aldığında yayınlanır
+    const onUnauthorized = () => {
+      setSessionExpired(true);
+      setUser(null);
+    };
+    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+    return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+  }, []);
 
   // Sayfa yenilendiğinde mevcut JWT geçerliyse kullanıcıyı sunucudan çek
   useEffect(() => {
@@ -45,6 +59,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       body: JSON.stringify({ email, password }),
     });
     setToken(res.access_token);
+    setSessionExpired(false);
     setUser(res.user);
     return res.user;
   };
@@ -60,11 +75,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = () => {
     clearToken();
+    setSessionExpired(false);
     setUser(null);
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, register, logout }}>
+    <AuthContext.Provider value={{ user, loading, login, register, logout, sessionExpired }}>
       {children}
     </AuthContext.Provider>
   );

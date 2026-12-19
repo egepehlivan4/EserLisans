@@ -14,6 +14,15 @@ export function clearToken(): void {
   localStorage.removeItem(TOKEN_KEY); // önceki sürümden kalmış belirteç varsa temizlenir
 }
 
+// FR-4.1.16: oturum belirteci süresi dolmuş/geçersizse AuthContext bu olayı dinleyip girişe yönlendirir.
+export const UNAUTHORIZED_EVENT = 'eserlisans:unauthorized';
+
+function handleUnauthorized(hadToken: boolean): void {
+  if (!hadToken) return; // giriş formundaki hatalı şifre (401) yönlendirme gerektirmez
+  clearToken();
+  window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+}
+
 interface FastApiValidationItem {
   loc?: (string | number)[];
   msg?: string;
@@ -71,6 +80,10 @@ export async function apiFetch<T>(
     }
   }
 
+  if (response.status === 401) {
+    handleUnauthorized(Boolean(token));
+  }
+
   if (!response.ok) {
     throw new Error(
       extractErrorMessage(data, `Sunucu hatası (${response.status})`)
@@ -91,6 +104,9 @@ export async function downloadAuthenticatedFile(
   }
 
   const response = await fetch(path, { headers });
+  if (response.status === 401) {
+    handleUnauthorized(Boolean(token));
+  }
   if (!response.ok) {
     throw new Error(`Dosya indirilemedi (${response.status})`);
   }
