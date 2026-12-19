@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import CheckConstraint, ForeignKey, String, UniqueConstraint, func, true
+from sqlalchemy import CheckConstraint, ForeignKey, Index, String, UniqueConstraint, func, text, true
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, CreatedAtMixin, TimestampMixin, enum_type, pk_column
@@ -56,6 +56,18 @@ class LicenseRequest(TimestampMixin, Base):
 
     def __repr__(self) -> str:
         return f"<LicenseRequest id={self.id} work={self.work_id} status={self.status}>"
+
+
+# BR-3, FR-4.6.3: bir alıcının aynı eser için en fazla bir sonuçlanmamış ya da aktif talebi olabilir.
+OPEN_REQUEST_STATUSES_SQL = "status NOT IN ('expired', 'rejected')"
+Index(
+    "uq_license_requests_one_open_per_licensee_work",
+    LicenseRequest.work_id,
+    LicenseRequest.licensee_user_id,
+    unique=True,
+    postgresql_where=text(OPEN_REQUEST_STATUSES_SQL),
+    sqlite_where=text(OPEN_REQUEST_STATUSES_SQL),
+)
 
 
 class RequestApproval(Base):

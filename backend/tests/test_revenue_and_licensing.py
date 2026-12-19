@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy.orm import Session
 
 from app.core.security import generate_author_code, hash_password
-from app.models.enums import UserRole
+from app.models.enums import RequestStatus, UserRole
 from app.models.identity import User
 from app.services import isbn_service
 from app.services.revenue_service import calculate_revenue_shares
@@ -354,3 +354,84 @@ def test_free_license_skips_payment_and_activates_directly(
     assert acc.json()["status"] == "active"
     assert acc.json()["license"] is not None
     assert acc.json()["payments"] == []
+
+def test_duplicate_open_request_blocked_until_previous_concludes(
+    client: TestClient,
+    db_session: Session,
+    approved_publisher_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """FR-4.6.3, BR-3: sonuçlanmamış talep varken ikinci talep 409; ret sonrası yeni talep açılabilir."""
+    work_id, pub_h, auth_h, lic_h = _setup_approved_work(
+        client,
+        db_session,
+        approved_publisher_user,
+        monkeypatch,
+        isbn="9780262033848",
+        permission_level="commercial_included",
+        fee_amount="500.00",
+    )
+    body = {
+        "work_id": work_id,
+        "intended_use": "commercial",
+        "purpose_description": "Türkçe dil modeli eğitimi için lisans talebi.",
+    }
+    first = client.post("/api/license-requests", headers=lic_h, json=body)
+    assert first.status_code == 201, first.text
+
+    dup = client.post("/api/license-requests", headers=lic_h, json=body)
+    assert dup.status_code == 409
+    assert dup.json()["detail"] == "Bu eser için sonuçlanmamış ya da aktif bir talebiniz zaten var."
+
+    rej = client.post(
+        f"/api/license-requests/{first.json()['id']}/decision",
+        headers=auth_h,
+        json={"decision": "rejected", "comment": "Bu kullanım amacına izin vermiyorum."},
+    )
+    assert rej.status_code == 200, rej.text
+    assert rej.json()["status"] == "rejected"
+
+    again = client.post("/api/license-requests", headers=lic_h, json=body)
+    assert again.status_code == 201, again.text
+
+
+def test_open_request_partial_unique_index_enforced_in_db(
+    client: TestClient,
+    db_session: Session,
+    approved_publisher_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """BR-3 veritabanı güvencesi: uygulama kontrolü atlansa da ikinci açık talep yazılamaz."""
+    from sqlalchemy.exc import IntegrityError
+
+    from app.models.licensing import LicenseRequest
+
+    work_id, _, _, lic_h = _setup_approved_work(
+        client,
+        db_session,
+        approved_publisher_user,
+        monkeypatch,
+        isbn="9780596517748",
+        permission_level="commercial_included",
+        fee_amount="500.00",
+    )
+    first = client.post(
+        "/api/license-requests",
+        headers=lic_h,
+        json={"work_id": work_id, "intended_use": "commercial", "purpose_description": "Model eğitimi için talep."},
+    )
+    assert first.status_code == 201, first.text
+    existing = db_session.get(LicenseRequest, first.json()["id"])
+    db_session.add(
+        LicenseRequest(
+            work_id=existing.work_id,
+            terms_id=existing.terms_id,
+            licensee_user_id=existing.licensee_user_id,
+            intended_use=existing.intended_use,
+            purpose_description="Doğrudan veritabanına ikinci talep.",
+            status=RequestStatus.REQUESTED,
+        )
+    )
+    with pytest.raises(IntegrityError):
+        db_session.flush()
+    db_session.rollback()

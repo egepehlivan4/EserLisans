@@ -6,6 +6,7 @@ import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import get_current_user, require_roles
@@ -48,6 +49,8 @@ from app.services.revenue_service import calculate_revenue_shares
 router = APIRouter(tags=["Lisanslama ve Ödeme"])
 
 # Lisans durum makinesi (LisansDurumDiyagrami.png & license_requests_guard — BFR-16)
+DUPLICATE_REQUEST_MESSAGE = "Bu eser için sonuçlanmamış ya da aktif bir talebiniz zaten var."
+
 ALLOWED_STATUS_TRANSITIONS: dict[RequestStatus, set[RequestStatus]] = {
     RequestStatus.REQUESTED: {RequestStatus.AWAITING_APPROVAL, RequestStatus.REJECTED},
     RequestStatus.AWAITING_APPROVAL: {RequestStatus.APPROVED, RequestStatus.REJECTED},
@@ -214,6 +217,17 @@ def create_license_request(
             detail="Eserin onaylı ve lisanslamaya açık bir koşul sürümü bulunmamaktadır.",
         )
 
+    # FR-4.6.3, BR-3: sonuçlanmamış ya da aktif talep varken yeni talep açılamaz
+    open_request_id = db.scalar(
+        select(LicenseRequest.id).where(
+            LicenseRequest.work_id == work.id,
+            LicenseRequest.licensee_user_id == licensee_user.id,
+            LicenseRequest.status.not_in([RequestStatus.EXPIRED, RequestStatus.REJECTED]),
+        ).limit(1)
+    )
+    if open_request_id is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=DUPLICATE_REQUEST_MESSAGE)
+
     # BFR-15: Ticari amaçlı talep, yalnızca akademik/ticari olmayan izinli eserde reddedilir
     if (
         payload.intended_use == IntendedUse.COMMERCIAL
@@ -234,7 +248,12 @@ def create_license_request(
         status=RequestStatus.REQUESTED,
     )
     db.add(license_req)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        # Eşzamanlı iki talepte kısmi benzersiz indeks ikincisini durdurur (BR-3)
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=DUPLICATE_REQUEST_MESSAGE) from exc
 
     # Durum diyagramı: Talep Edildi --sistem doğrular--> Hak Sahipleri Onayı Bekleniyor
     transition_request_status(license_req, RequestStatus.AWAITING_APPROVAL)
