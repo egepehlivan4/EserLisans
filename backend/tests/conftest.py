@@ -123,7 +123,11 @@ def client(db_session: Session) -> Iterator[TestClient]:
     login_rate_limiter.clear_all()
 
     def _override_get_db() -> Iterator[Session]:
-        yield db_session
+        try:
+            yield db_session
+        except Exception:
+            db_session.rollback()  # uygulamadaki get_db ile aynı davranış (FR-4.13.3)
+            raise
 
     fastapi_app.dependency_overrides[get_db] = _override_get_db
     with TestClient(fastapi_app) as test_client:

@@ -297,3 +297,37 @@ def test_unregistered_author_invitation_and_registration_link(
     )
     assert approve.status_code == 200
     assert approve.json()["status"] == "licensable"
+
+def test_author_selection_rules_on_work_registration(
+    client: TestClient,
+    db_session: Session,
+    approved_publisher_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """FR-4.2.6, FR-4.2.7, FR-4.2.8: yazar seçimi Yazar ID ya da e-postayla, yalnızca biriyle."""
+    monkeypatch.setattr(isbn_service, "_fetch_google_books", lambda isbn: None)
+    monkeypatch.setattr(isbn_service, "_fetch_open_library", lambda isbn: None)
+    author = _create_author(db_session, "kayitli@yazar.com", "Ali", "Yazar")
+    _create_licensee(db_session, "alici.yazar.degil@nlp.com")
+    pub_h = auth_headers(client, approved_publisher_user.email, "Yayinevi123!")
+
+    def register(authors: list[dict]):
+        return client.post(
+            "/api/works",
+            headers=pub_h,
+            json={"isbn": "9780306406157", "title": "Seçim Kuralları", "authors": authors},
+        )
+
+    both = register([{"author_code": author.author_code, "email": author.email, "split_percent": "100"}])
+    assert both.status_code == 422
+    neither = register([{"split_percent": "100"}])
+    assert neither.status_code == 422
+    unknown_code = register([{"author_code": "YAZ-00000000", "split_percent": "100"}])
+    assert unknown_code.status_code == 404
+    non_author = register([{"email": "alici.yazar.degil@nlp.com", "split_percent": "100"}])
+    assert non_author.status_code == 422
+    assert "yazar rolünde olmayan" in non_author.json()["detail"]
+    # Kayıtlı yazar e-postayla da seçilebilir
+    ok = register([{"email": "KAYITLI@yazar.com", "split_percent": "100"}])
+    assert ok.status_code == 201, ok.text
+    assert ok.json()["authors"][0]["author_id"] == author.id
