@@ -11,7 +11,7 @@ from app.models.enums import RequestStatus, UserRole
 from app.models.identity import User
 from app.services import isbn_service
 from app.services.revenue_service import calculate_revenue_shares
-from tests.conftest import auth_headers
+from tests.conftest import auth_headers, postgres_only
 
 # B7 Ölçütü: En az 20 elle hesaplanmış senaryo (22 tek yazarlı + 6 çoklu yazarlı = 28 senaryo)
 B7_SINGLE_AUTHOR_SCENARIOS = [
@@ -621,3 +621,69 @@ def test_invisible_request_returns_404_without_revealing_existence(
         assert resp.status_code == 404
         assert resp.json()["detail"] == "Lisans talebi bulunamadı."
     assert client.get("/api/license-requests/999999", headers=other_lic_h).status_code == 404
+
+
+@postgres_only
+def test_pg_row_lock_blocks_concurrent_decision_on_same_request(
+    client: TestClient,
+    db_session: Session,
+    approved_publisher_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """FR-4.6.10: karar/ödeme sırasında talep satırı kilitlenir; ikinci işlem kilidi alamaz."""
+    from sqlalchemy import text
+    from sqlalchemy.exc import OperationalError
+
+    from app.routers import licensing as licensing_router
+
+    req_id, _, _ = _approved_paid_request(client, db_session, approved_publisher_user, monkeypatch, "9780131101630")
+    locked = licensing_router._load_request(db_session, req_id, lock=True)  # FOR UPDATE, işlem açık kalır
+    assert locked is not None
+
+    with db_session.get_bind().connect() as other:
+        other.execute(text("SET lock_timeout = '300ms'"))
+        with pytest.raises(OperationalError, match="lock"):
+            other.execute(
+                text("SELECT id FROM license_requests WHERE id = :id FOR UPDATE"), {"id": req_id}
+            )
+        other.rollback()
+    db_session.rollback()  # kilit bırakılır
+
+    with db_session.get_bind().connect() as other:
+        other.execute(text("SET lock_timeout = '300ms'"))
+        assert other.execute(
+            text("SELECT id FROM license_requests WHERE id = :id FOR UPDATE"), {"id": req_id}
+        ).scalar() == req_id
+        other.rollback()
+
+
+@postgres_only
+def test_pg_one_succeeded_payment_per_request(
+    client: TestClient,
+    db_session: Session,
+    approved_publisher_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """FR-4.7.11: kısmi benzersiz indeks bir talebe ikinci başarılı ödeme yazılmasını engeller."""
+    from sqlalchemy.exc import IntegrityError
+
+    from app.models.enums import PaymentProvider, PaymentStatus
+    from app.models.payments import Payment
+
+    req_id, lic_h, _ = _approved_paid_request(client, db_session, approved_publisher_user, monkeypatch, "9780321125217")
+    pay = client.post(
+        f"/api/license-requests/{req_id}/pay",
+        headers=lic_h,
+        json={"provider": "internal_simulation", "idempotency_key": "key-pg-unique-01", "simulation_scenario": "success"},
+    )
+    assert pay.json()["payment"]["status"] == "succeeded"
+
+    db_session.add(
+        Payment(
+            request_id=req_id, amount=Decimal("1000.00"), currency="TRY", status=PaymentStatus.SUCCEEDED,
+            provider=PaymentProvider.INTERNAL_SIMULATION, idempotency_key="key-pg-unique-02",
+        )
+    )
+    with pytest.raises(IntegrityError, match="uq_payments_one_succeeded_per_request"):
+        db_session.flush()
+    db_session.rollback()
