@@ -34,7 +34,6 @@ from app.models.licensing import License, LicenseRequest, RequestApproval
 from app.models.payments import Payment, RevenueShare
 from app.schemas.licensing import (
     ContractAcceptRequest,
-    ExpireLicensesResponse,
     LicenseRequestCreate,
     LicenseRequestDecisionInput,
     LicenseRequestResponse,
@@ -925,28 +924,4 @@ def process_license_expirations(
 
     return DailyJobResult(
         expired_count=expired_count, reminded_count=reminded_count, payment_timeout_count=timeout_count
-    )
-
-
-@router.post(
-    "/api/licenses/expire-overdue",
-    response_model=ExpireLicensesResponse,
-    summary="Süresi dolan aktif lisansları 'expired' durumuna geçirir ve hatırlatma yollar (BFR-19)",
-)
-def trigger_license_expirations(
-    request: Request,
-    as_of: date | None = Query(default=None),
-    admin_user: User = Depends(require_roles(UserRole.ADMIN)),
-    db: Session = Depends(get_db),
-) -> ExpireLicensesResponse:
-    result = process_license_expirations(
-        db,
-        as_of_date=as_of,
-        actor_user_id=admin_user.id,
-        ip_address=get_client_ip(request),
-    )
-    return ExpireLicensesResponse(
-        expired_count=result.expired_count,
-        reminded_count=result.reminded_count,
-        payment_timeout_count=result.payment_timeout_count,
     )

@@ -80,7 +80,8 @@ B7_MULTI_AUTHOR_SCENARIOS = [
     ("99.99", "45.5", ["60", "40"], "15.00", ["23.20", "15.47"], "46.32"),
     # dört eşit yazar: havuz 6532,40 → 1633,10 × 4
     ("12345.67", "62.25", ["25", "25", "25", "25"], "1851.85", ["1633.10"] * 4, "3961.42"),
-    # yarım kuruş yukarı yazarları havuzun üstüne çıkarır (0,02 + 0,02 > 0,03): fazlalık son yazardan düşer
+    # yarım kuruş yukarı yazarları havuzun üstüne çıkarır (0,02 + 0,02 > 0,03): fazlalık en büyük paydan,
+    # eşitlikte son yazardan düşer
     ("0.04", "100", ["50", "50"], "0.01", ["0.02", "0.01"], "0.00"),
 ]
 
@@ -102,6 +103,39 @@ def test_b7_multi_author_rounding_remainder_goes_to_publisher(
     assert [a.amount for a in res.author_allocations] == [Decimal(x) for x in exp_authors]
     assert res.publisher_amount == Decimal(exp_pub)
     assert res.platform_amount + res.publisher_amount + sum(a.amount for a in res.author_allocations) == Decimal(total)
+
+
+def test_rounding_excess_never_makes_an_author_share_negative():
+    """İnceleme bulgusu: 0,06 TL, altı yazar (50/10/10/10/10/10). Eski kural son yazara −0,02 yazıyordu."""
+    res = calculate_revenue_shares(
+        total_amount=Decimal("0.06"),
+        author_share_pct=Decimal("100"),
+        publisher_share_pct=Decimal("0"),
+        author_splits=[(0, Decimal("50"))] + [(i, Decimal("10")) for i in range(1, 6)],
+    )
+    amounts = [a.amount for a in res.author_allocations]
+    assert all(a >= 0 for a in amounts)
+    assert sum(amounts) == Decimal("0.05")  # havuz: 0,06 − 0,01 komisyon
+    assert res.publisher_amount == Decimal("0.00")
+
+
+@pytest.mark.parametrize("total", ["0.01", "0.02", "0.03", "0.04", "0.05", "0.06", "0.07", "0.09", "0.11", "0.17", "1.01"])
+@pytest.mark.parametrize("author_pct", ["0", "33.33", "50", "99.99", "100"])
+@pytest.mark.parametrize(
+    "splits",
+    [["100"], ["50", "50"], ["33.33", "33.33", "33.34"], ["50", "10", "10", "10", "10", "10"], ["0.01", "99.99"]],
+)
+def test_revenue_split_invariants(total: str, author_pct: str, splits: list[str]):
+    """FR-4.7.8 değişmezleri: hiçbir pay negatif değil, yazarlar havuzu aşmaz, toplam bedele eşit."""
+    res = calculate_revenue_shares(
+        total_amount=Decimal(total),
+        author_share_pct=Decimal(author_pct),
+        publisher_share_pct=Decimal("100") - Decimal(author_pct),
+        author_splits=[(i, Decimal(sp)) for i, sp in enumerate(splits)],
+    )
+    authors = [a.amount for a in res.author_allocations]
+    assert all(a >= 0 for a in authors) and res.publisher_amount >= 0 and res.platform_amount >= 0
+    assert res.platform_amount + res.publisher_amount + sum(authors) == Decimal(total)
 
 
 def test_b7_validation():
@@ -342,12 +376,15 @@ def test_paid_license_end_to_end_failures_idempotency_and_expiration(
     admin_rev = client.get("/api/revenue-shares", headers=auth_headers(client, admin_user.email, "AdminSifre123!"))
     assert admin_rev.status_code == 403
 
-    # BFR-19: Bitiş tarihinden sonra lisans otomatik expired olur
-    admin_h = auth_headers(client, admin_user.email, "AdminSifre123!")
+    # BFR-19: Bitiş tarihinden sonra günlük görev lisansı "Süresi Doldu" yapar
+    from app.routers.licensing import process_license_expirations
+
     future_date = date.today() + timedelta(days=400)
-    exp_resp = client.post(f"/api/licenses/expire-overdue?as_of={future_date}", headers=admin_h)
-    assert exp_resp.status_code == 200
-    assert exp_resp.json()["expired_count"] == 1
+    assert process_license_expirations(db_session, as_of_date=future_date).expired_count == 1
+
+    # BR-10: yönetici lisans durumunu değiştiremez; elle tetikleme ucu yok
+    admin_h = auth_headers(client, admin_user.email, "AdminSifre123!")
+    assert client.post("/api/licenses/expire-overdue", headers=admin_h).status_code in (404, 405)
 
     detail = client.get(f"/api/license-requests/{req_id}", headers=lic_h)
     assert detail.json()["status"] == "expired"

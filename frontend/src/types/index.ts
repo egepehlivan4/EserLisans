@@ -308,11 +308,6 @@ export interface AccountListItem {
   is_active: boolean;
 }
 
-export interface ExpireLicensesResponse {
-  expired_count: number;
-  reminded_count: number;
-}
-
 // --- RAPORLAMA & DENETİM ---
 export interface UsageReport {
   id: number;
