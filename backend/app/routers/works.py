@@ -49,6 +49,11 @@ from app.services.isbn_service import (
 router = APIRouter(prefix="/api/works", tags=["Eser Yönetimi"])
 
 
+def _aware(dt: datetime) -> datetime:
+    """SQLite saat dilimsiz döndürür; karşılaştırma için UTC kabul edilir."""
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
 def _load_work(db: Session, work_id: int) -> Work | None:
     stmt = (
         select(Work)
@@ -721,8 +726,14 @@ def decide_on_terms(
             )
         )
 
-        # BFR-12: Tüm yazarlar onayladığında ve bekleyen davet kalmadığında kesinleşir
-        if required_author_ids.issubset(approved_author_ids) and (pending_invite_count or 0) == 0:
+        # BFR-12: Tüm yazarlar onayladığında ve bekleyen davet kalmadığında kesinleşir;
+        # yazar payları toplamı tam %100 değilse eser lisansa açılmaz (ödemede pay hesabı bozulur).
+        split_total = sum((link.split_percent for link in work.author_links), Decimal("0"))
+        if (
+            required_author_ids.issubset(approved_author_ids)
+            and (pending_invite_count or 0) == 0
+            and split_total == Decimal("100")
+        ):
             terms.status = TermsStatus.APPROVED
             work.status = (
                 WorkStatus.UNAVAILABLE
@@ -862,6 +873,35 @@ def invite_author_to_work(
     work = _load_work(db, work_id)
     if work is None or work.publisher_org_id != publisher_user.organization_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Eser bulunamadı.")
+
+    # Pay toplamı %100'ü aşmasın: yeni yazar yalnızca onay bekleyen esere, boşta kalan payla eklenir.
+    # (Lisansa açık esere yazar eklemek yeni koşul sürümü gerektirir; aksi hâlde ödeme anında
+    # pay hesabı bozulur.)
+    if work.status != WorkStatus.PENDING_APPROVAL:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Yazar daveti yalnızca onay bekleyen eserler için gönderilebilir.",
+        )
+    now = datetime.now(timezone.utc)
+    open_invite_total = sum(
+        (
+            inv.split_percent
+            for inv in db.scalars(
+                select(Invitation).where(
+                    Invitation.work_id == work.id,
+                    Invitation.status == InvitationStatus.PENDING,
+                )
+            ).all()
+            if _aware(inv.expires_at) > now
+        ),
+        Decimal("0"),
+    )
+    linked_total = sum((link.split_percent for link in work.author_links), Decimal("0"))
+    if linked_total + open_invite_total + payload.split_percent > Decimal("100"):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Yazar payları toplamı %100'ü aşamaz.",
+        )
 
     norm_email = payload.email.strip().lower()
     existing_pending = db.scalar(

@@ -3,6 +3,7 @@ import calendar
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+import logging
 import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -48,6 +49,7 @@ from app.schemas.licensing import (
 from app.services.payment_service import get_payment_adapter
 from app.services.revenue_service import calculate_revenue_shares
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Lisanslama ve Ödeme"])
 
 # Lisans durum makinesi (LisansDurumDiyagrami.png & license_requests_guard — BFR-16)
@@ -595,6 +597,24 @@ def pay_license_request(
             detail="Ücretsiz lisanslar için ödeme işlemi yapılmaz.",
         )
 
+    # Pay dağılımı karttan çekmeden önce hesaplanır: yapılandırma bozuksa (örn. yazar payları
+    # toplamı %100 değil) kart hiç çekilmez.
+    try:
+        breakdown = calculate_revenue_shares(
+            total_amount=amount,
+            author_share_pct=license_req.terms.author_share_pct,
+            publisher_share_pct=license_req.terms.publisher_share_pct,
+            author_splits=[
+                (link.author_id, link.split_percent) for link in license_req.work.author_links
+            ],
+        )
+    except ValueError:
+        logger.error("Gelir payı hesaplanamadı: talep %s", license_req.id)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Eserin pay dağılımı geçersiz olduğu için ödeme alınamıyor. Yayınevi ile iletişime geçin.",
+        )
+
     adapter = get_payment_adapter(payload.provider)
     charge_result = adapter.charge(
         request_id=license_req.id,
@@ -660,15 +680,6 @@ def pay_license_request(
         )
         db.add(succeeded_payment)
         db.flush()
-
-        breakdown = calculate_revenue_shares(
-            total_amount=amount,
-            author_share_pct=license_req.terms.author_share_pct,
-            publisher_share_pct=license_req.terms.publisher_share_pct,
-            author_splits=[
-                (link.author_id, link.split_percent) for link in license_req.work.author_links
-            ],
-        )
 
         # Platform komisyonu (%15)
         db.add(

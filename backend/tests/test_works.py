@@ -631,3 +631,63 @@ def test_pg_one_approved_terms_version_per_work(
     with pytest.raises(IntegrityError, match="uq_license_terms_one_approved_per_work"):
         db_session.flush()
     db_session.rollback()
+
+
+def test_invite_cannot_push_author_shares_over_100_or_touch_licensable_work(
+    client: TestClient,
+    db_session: Session,
+    approved_publisher_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """İnceleme r2: lisansa açık esere davet payları %150'ye çıkarıp ödemeyi bozuyordu."""
+    monkeypatch.setattr(isbn_service, "_fetch_google_books", lambda isbn: None)
+    monkeypatch.setattr(isbn_service, "_fetch_open_library", lambda isbn: None)
+    from app.routers import works as works_router
+
+    monkeypatch.setattr(works_router, "_send_invitation_email", lambda *a, **k: None)
+    author_user = _create_author(db_session, "pay.yazar@gazi.com", "Ayşe", "Demir")
+    pub_h = auth_headers(client, approved_publisher_user.email, "Yayinevi123!")
+    resp = client.post(
+        "/api/works",
+        headers=pub_h,
+        json={
+            "isbn": "9780201633610",
+            "title": "Pay Testi",
+            "authors": [{"email": author_user.email, "split_percent": "100"}],
+            "terms": {
+                "permission_level": "academic_only",
+                "fee_amount": "5000.00",
+                "author_share_pct": "60",
+                "publisher_share_pct": "40",
+            },
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    work_id = resp.json()["id"]
+
+    # Onay bekleyen eserde paylar zaten %100: yeni davet 422
+    over = client.post(
+        f"/api/works/{work_id}/invitations",
+        headers=pub_h,
+        json={"email": "ek.yazar@gazi.com", "split_percent": "50"},
+    )
+    assert over.status_code == 422
+    assert over.json()["detail"] == "Yazar payları toplamı %100'ü aşamaz."
+
+    # Yazar onaylar, eser lisansa açılır: artık davet 409
+    author_h = auth_headers(client, author_user.email, "YazarSifre123!")
+    terms_id = client.get(f"/api/works/{work_id}", headers=author_h).json()["current_terms"]["id"]
+    approve = client.post(
+        f"/api/works/{work_id}/terms/{terms_id}/decision",
+        headers=author_h,
+        json={"decision": "approved"},
+    )
+    assert approve.json()["status"] == "licensable"
+    late = client.post(
+        f"/api/works/{work_id}/invitations",
+        headers=pub_h,
+        json={"email": "ek.yazar@gazi.com", "split_percent": "1"},
+    )
+    assert late.status_code == 409
+    assert db_session.scalar(select(Invitation).where(Invitation.work_id == work_id)) is None
+

@@ -13,8 +13,8 @@ Bu belgenin **0. bölümü Aşama 2 (düzeltme) sonucudur** ve teslimde "bilinen
 
 | Komut | Aşama 1 | Aşama 2 sonu |
 |---|---|---|
-| `pytest --cov=app` (SQLite, CI ile aynı) | 70 passed, %89 | **112 passed, 6 skipped** (yalnızca PostgreSQL testleri), **%92** |
-| `TEST_DATABASE_URL=… pytest --cov=app` (PostgreSQL 18, `alembic upgrade head` ile) | çalıştırılmadı | **118 passed**, **%92** |
+| `pytest --cov=app` (SQLite, CI ile aynı) | 70 passed, %89 | **393 passed, 6 skipped** (yalnızca PostgreSQL testleri), **%92** |
+| `TEST_DATABASE_URL=… pytest --cov=app` (PostgreSQL 18, `alembic upgrade head` ile) | çalıştırılmadı | **399 passed**, **%92** |
 | `npm run build` | başarılı | başarılı |
 | `docker compose up -d --build` | yalnızca veritabanı | **5 servis ayakta** (db, migrate, backend, scheduler, web) |
 
@@ -79,7 +79,35 @@ Neden: süre. Kullanıcının belirlediği sıra (Yüksek → M1, M2, M7 → M6 
 
 ### 0.5 İnceleme durumu
 
-Bu dalda bağımsız kod incelemesi (BHR / Codex) henüz çalıştırılmadı; dal gönderilmedi (push yok). Gönderimden önce inceleme yapılmalı.
+Test sayısındaki artışın 275'i gelir paylaşımı değişmez testinin parametreli durumlarıdır (`test_revenue_split_invariants`).
+
+İki bağımsız inceleme çalıştırıldı (raporlar `docs/reviews/`):
+- **Codex** (`codex exec -s read-only`): r1 REVISE (1 HIGH) → r2 PASS.
+- **Brutally Honest Review** (ayrı bağlamdaki alt ajan): r1 REVISE (1 Kritik, 2 Yüksek) → r2 REVISE (1 yeni Kritik) → r3 sonucu aşağıda.
+
+Düzeltilen Kritik/Yüksek bulgular:
+1. **Negatif yazar payı (Kritik, r1):** çok küçük bedelde (0,06 TL, 6 yazar) yuvarlama fazlası son yazarı −0,02'ye düşürüyordu; kart çekildikten sonra DB CHECK hatası. Fazlalık artık kuruş kuruş en büyük paydan düşülüyor.
+2. **Denetim kaydında komisyon (Yüksek, r1):** `payment.succeeded` içindeki `platform_commission` yöneticiye açıktı (bedel geri hesaplanabiliyordu). Gizleme artık anahtar adı kalıbıyla da yapılıyor (FR-4.10.5).
+3. **Yöneticinin toplu süre bitirmesi (Yüksek, r1; Codex HIGH):** `/api/licenses/expire-overdue?as_of=…` bütün lisansları geri dönüşsüz bitirebiliyordu (BR-10). Uç kaldırıldı.
+4. **Pay toplamı %100'ü aşabiliyordu (Kritik, r2):** lisansa açık esere sonradan yazar daveti payları %150'ye çıkarıyor, ödemede kart çekildikten sonra 500 alınıyordu. Davet yalnızca onay bekleyen esere ve boşta kalan payla; eser ancak paylar tam %100 ise lisansa açılıyor; pay dağılımı karttan çekmeden önce hesaplanıyor (bozuksa 409, kart çekilmez).
+
+### 0.6 Review notları (düzeltilmedi — Orta/Düşük önem)
+
+Kullanıcı kuralı gereği yalnızca Kritik/Yüksek bulgular düzeltildi; aşağıdakiler bilinen not olarak bırakıldı.
+
+| # | Kaynak | Yer | Not | Önerilen düzeltme |
+|---|---|---|---|---|
+| R1 | BHR r1, Codex r1 | `works.py` (koşul kararı, kullanılamaz işaretleme), `reports.py` (kullanım raporu), `licensing.py` (talep oluşturma) | Görmediği kayıt için 404 yerine 403/409 dönüyor; kaydın varlığı sızıyor (Tablo 37). | Bu uçlarda görünürlük koşulu tutmazsa 404 "… bulunamadı." |
+| R2 | BHR r1 | `licensing.py` ödeme | 7 günlük ödeme süresi (BR-12) yalnızca gece görevinde uygulanıyor; görev çalışmadan önce süresi geçen talep ödenebiliyor. | Ödemede `contract_accepted_at + 7 gün < şimdi` ise 409. |
+| R3 | Codex r1 | migration `a1c3e5f70004` | Yükseltmeden önce `awaiting_payment` olan talepler `contract_accepted_at = NULL` alıyor; günlük görev bunları hiç zaman aşımına uğratmıyor. Pilotta veri yok; üretim verisi varsa önemli. | Migration'da `updated_at` ile doldurma. |
+| R4 | BHR r1 | `reports.py` CSV | CSV formül enjeksiyonu: `=`, `+`, `-`, `@` ile başlayan ad/başlık Excel'de formül olarak çalışabilir. | Bu karakterle başlayan hücrelerin başına `'` eklemek. |
+| R5 | BHR r1 | `docker-compose.yml` | `MIGRATION_DATABASE_URL` (şema sahibi parolası) backend ve scheduler konteynerlerine de geçiyor. | Yalnızca `migrate` servisine vermek. |
+| R6 | BHR r1 | `core/security.py` | Hız sınırlayıcının sözlükleri rastgele e-postalarla sınırsız büyüyebilir (tek süreç, bellek). | Süresi geçen anahtarları periyodik temizlemek / üst sınır. |
+| R7 | BHR r1 | `frontend/nginx.conf` | `/docs`, `/redoc`, `/openapi.json` dışarıya açık. `/assets/` bloğu `Referrer-Policy` başlığını düşürüyor. | Üretimde dokümanları kapatmak; başlığı bloğa da eklemek. |
+| R8 | Codex r1 | `scripts/db_roles.sql` | Rol, depodaki varsayılan parolayla oluşturuluyor; ardından gelen parola değişimi başarısız olursa bilinen parola kalır. | Rolü parolasız oluşturup parolayı ortamdan aynı işlemde vermek. |
+| R9 | BHR r2 | `licensing.py` ücretsiz lisans denetim kaydı | `free_license: true` anahtarı gizlenmiyor (yönetici bedelin 0 olduğunu görür); serbest metin `comment`/`reason` alanlarında tutar yazılmışsa o da görünür. | `free_license`'ı gizli anahtarlara eklemek. |
+| R10 | BHR r2 | `works.py` onay kararı | Bekleyen davet sayımı süresi dolmuş davetleri de sayıyor ve davet iptal ucu yok; yanıtsız davet eseri kalıcı olarak onay beklemede bırakabilir. | Sayımda `expires_at > şimdi`; davet iptal ucu. |
+| R11 | BHR r2 | `frontend/src/components/AuditLogSection.tsx` | Yalnızca yeni değer gösteriliyor (eski değer yok); iç içe değerler "[object Object]"; "organization" filtresi hiçbir kayda karşılık gelmiyor. | Eski → yeni gösterimi, `JSON.stringify`. |
 
 ---
 
