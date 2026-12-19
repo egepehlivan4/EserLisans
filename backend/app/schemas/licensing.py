@@ -144,6 +144,7 @@ class LicenseRequestResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     approvals: list[RequestApprovalResponse] = []
+    usage_report_count: int = 0
     license: LicenseResponse | None = None
     payments: list[PaymentResponse] = []
 

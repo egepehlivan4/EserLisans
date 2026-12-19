@@ -226,3 +226,67 @@ def test_openapi_documentation_endpoints(client: TestClient):
         "/api/reports/licenses/export",
     ):
         assert required_path in paths
+
+def test_admin_sees_no_business_data(
+    client: TestClient,
+    db_session: Session,
+    approved_publisher_user: User,
+    admin_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """BR-10; FR-4.8.1, FR-4.9.3, FR-4.10.5, FR-4.11.4: yönetici talep, kullanım raporu, lisans raporu
+    ve işlem geçmişindeki bedel/pay alanlarını göremez."""
+    req_id, license_id, _, _, lic_h = _activate_paid_license(
+        client, db_session, approved_publisher_user, monkeypatch, isbn="9780134685991"
+    )
+    admin_h = auth_headers(client, admin_user.email, "AdminSifre123!")
+
+    assert client.get("/api/license-requests", headers=admin_h).status_code == 403
+    assert client.get(f"/api/license-requests/{req_id}", headers=admin_h).status_code == 404
+    assert client.get(f"/api/licenses/{license_id}/usage-reports", headers=admin_h).status_code == 404
+    assert client.get("/api/reports/licenses", headers=admin_h).status_code == 403
+    assert client.get("/api/reports/licenses/export", headers=admin_h).status_code == 403
+
+    logs = client.get("/api/audit-logs", headers=admin_h).json()
+    accepted = next(r for r in logs if r["action"] == "license_request.contract_accepted")
+    assert accepted["new_value"]["fee_amount"] == "[gizli]"
+    assert accepted["new_value"]["status"] == "awaiting_payment"
+    flat = str([(r["old_value"], r["new_value"]) for r in logs])
+    assert "10000" not in flat and "5100" not in flat and "3400" not in flat
+    # Veritabanındaki kayıt değişmez (FR-4.10.4); yalnızca yanıtta gizlenir
+    stored = db_session.scalar(select(AuditLog).where(AuditLog.action == "license_request.contract_accepted"))
+    assert stored.new_value["fee_amount"] == "10000.00"
+
+    # Lisans alıcısı kendi işlemlerinde bedeli görmeye devam eder
+    lic_logs = client.get("/api/audit-logs", headers=lic_h).json()
+    accepted = next(r for r in lic_logs if r["action"] == "license_request.contract_accepted")
+    assert accepted["new_value"]["fee_amount"] == "10000.00"
+
+
+def test_usage_reports_in_date_order_and_counted_in_request_list(
+    client: TestClient,
+    db_session: Session,
+    approved_publisher_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """FR-4.9.3: bildirim tarihi sırası; FR-4.9.4: talepler listesinde rapor sayısı."""
+    req_id, license_id, pub_h, _, lic_h = _activate_paid_license(
+        client, db_session, approved_publisher_user, monkeypatch, isbn="9780201616224"
+    )
+    for desc in ("Birinci bildirim metni.", "İkinci bildirim metni."):
+        resp = client.post(
+            f"/api/licenses/{license_id}/usage-reports",
+            headers=lic_h,
+            json={
+                "usage_type": "evaluation",
+                "period_start": "2026-11-01",
+                "period_end": "2026-11-30",
+                "description": desc,
+                "declaration_accepted": True,
+            },
+        )
+        assert resp.status_code == 201, resp.text
+    reports = client.get(f"/api/licenses/{license_id}/usage-reports", headers=pub_h).json()
+    assert [r["description"] for r in reports] == ["Birinci bildirim metni.", "İkinci bildirim metni."]
+    listed = {r["id"]: r for r in client.get("/api/license-requests", headers=pub_h).json()}
+    assert listed[req_id]["usage_report_count"] == 2

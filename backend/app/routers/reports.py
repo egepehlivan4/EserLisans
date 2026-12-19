@@ -47,9 +47,8 @@ def _load_license(db: Session, license_id: int) -> License | None:
 
 
 def _ensure_license_visible(lic: License, user: User) -> None:
+    """FR-4.9.3: kullanım raporları hak sahiplerine ve alıcıya; Sistem Yöneticisine gösterilmez (404)."""
     req = lic.request
-    if user.role == UserRole.ADMIN:
-        return
     if user.role == UserRole.LICENSEE and req.licensee_user_id == user.id:
         return
     if user.role == UserRole.PUBLISHER_STAFF and req.work.publisher_org_id == user.organization_id:
@@ -58,10 +57,7 @@ def _ensure_license_visible(lic: License, user: User) -> None:
         link.author_id == user.id for link in req.work.author_links
     ):
         return
-    raise HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN,
-        detail="Bu lisansın kullanım raporlarını görüntüleme yetkiniz bulunmamaktadır.",
-    )
+    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lisans bulunamadı.")
 
 
 @router.post(
@@ -160,7 +156,8 @@ def list_usage_reports(
     if lic is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lisans bulunamadı.")
     _ensure_license_visible(lic, current_user)
-    return sorted(lic.usage_reports, key=lambda r: r.reported_at, reverse=True)
+    # FR-4.9.3: bildirim tarihi sırasıyla
+    return sorted(lic.usage_reports, key=lambda r: (r.reported_at, r.id))
 
 
 @router.get(
@@ -175,7 +172,7 @@ def list_audit_logs(
     offset: int = Query(default=0, ge=0),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-) -> list[AuditLog]:
+) -> list[AuditLogResponse]:
     stmt = select(AuditLog)
 
     # BFR-29: Sistem Yöneticisi tüm kayıtları, diğer roller yalnızca kendi işlemlerini görür
@@ -188,7 +185,45 @@ def list_audit_logs(
         stmt = stmt.where(AuditLog.entity_type == entity_type)
 
     stmt = stmt.order_by(AuditLog.occurred_at.desc(), AuditLog.id.desc()).offset(offset).limit(limit)
-    return list(db.scalars(stmt).all())
+    rows = [AuditLogResponse.model_validate(row) for row in db.scalars(stmt).all()]
+    if current_user.role == UserRole.ADMIN:
+        # FR-4.10.5, BR-10: ticari gizlilik — bedel ve pay alanları yöneticiye gösterilmez.
+        # Yanıt nesneleri kopyadır; audit_log satırları değişmez (FR-4.10.4).
+        for item in rows:
+            item.old_value = _redact_commercial(item.old_value)
+            item.new_value = _redact_commercial(item.new_value)
+    return rows
+
+
+# Lisans bedeli ve gelir paylaşım oranı/tutarı taşıyan alan adları (FR-4.10.5)
+COMMERCIAL_KEYS = frozenset(
+    {
+        "fee_amount",
+        "amount",
+        "author_share_pct",
+        "publisher_share_pct",
+        "split_percent",
+        "share_percent",
+        "proposed_author_share_pct",
+        "proposed_fee_amount",
+        "proposed_publisher_amount",
+        "platform_amount",
+        "publisher_amount",
+        "author_amount",
+    }
+)
+REDACTED = "[gizli]"
+
+
+def _redact_commercial(value):
+    if isinstance(value, dict):
+        return {
+            k: (REDACTED if k in COMMERCIAL_KEYS and v is not None else _redact_commercial(v))
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_commercial(v) for v in value]
+    return value
 
 
 def _build_license_report_rows(
@@ -245,11 +280,6 @@ def _build_license_report_rows(
                     and rs.recipient_org_id == current_user.organization_id
                 ):
                     my_share += rs.amount
-                elif (
-                    current_user.role == UserRole.ADMIN
-                    and rs.recipient_type == RecipientType.PLATFORM
-                ):
-                    my_share += rs.amount
 
         rows.append(
             LicenseReportRow(
@@ -280,7 +310,8 @@ def _build_license_report_rows(
 def get_license_report(
     req_status: RequestStatus | None = Query(default=None, alias="status"),
     current_user: User = Depends(
-        require_roles(UserRole.AUTHOR, UserRole.PUBLISHER_STAFF, UserRole.ADMIN)
+        # FR-4.11.4: Lisans Alıcısı ve Sistem Yöneticisi lisans raporu alamaz
+        require_roles(UserRole.AUTHOR, UserRole.PUBLISHER_STAFF)
     ),
     db: Session = Depends(get_db),
 ) -> list[LicenseReportRow]:
@@ -294,7 +325,8 @@ def get_license_report(
 def export_license_report_csv(
     req_status: RequestStatus | None = Query(default=None, alias="status"),
     current_user: User = Depends(
-        require_roles(UserRole.AUTHOR, UserRole.PUBLISHER_STAFF, UserRole.ADMIN)
+        # FR-4.11.4: Lisans Alıcısı ve Sistem Yöneticisi lisans raporu alamaz
+        require_roles(UserRole.AUTHOR, UserRole.PUBLISHER_STAFF)
     ),
     db: Session = Depends(get_db),
 ) -> Response:

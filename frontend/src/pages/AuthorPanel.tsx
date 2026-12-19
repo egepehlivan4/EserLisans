@@ -527,6 +527,8 @@ export function AuthorPanel() {
                               <code className="code-pill">
                                 {req.license.license_number}
                               </code>
+                              {/* FR-4.9.4 */}
+                              <span className="muted-text"> · {req.usage_report_count} kullanım raporu</span>
                             </div>
                           )}
                           {rejectingReqId === req.id && (

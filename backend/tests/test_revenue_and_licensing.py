@@ -583,3 +583,41 @@ def test_daily_job_scheduler_waits_until_0330_istanbul():
     assert seconds_until(time(3, 30), datetime(2026, 12, 19, 0, 30, tzinfo=timezone.utc)) == 86400
     # 23:30 İstanbul (20:30 UTC) → 4 saat sonra
     assert seconds_until(time(3, 30), datetime(2026, 12, 19, 20, 30, tzinfo=timezone.utc)) == 4 * 3600
+
+
+def test_invisible_request_returns_404_without_revealing_existence(
+    client: TestClient,
+    db_session: Session,
+    approved_publisher_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """FR-4.8.4: başka alıcı ve esere bağlı olmayan yazar talebi göremez, karar veremez, ödeyemez: 404."""
+    req_id, lic_h, _ = _approved_paid_request(client, db_session, approved_publisher_user, monkeypatch, "9780134494166")
+    other_lic = User(
+        email="diger.alici@nlp.com", password_hash=hash_password("Alici123!"), first_name="Diğer",
+        last_name="Alıcı", role=UserRole.LICENSEE, is_active=True,
+        privacy_notice_accepted_at=datetime.now(timezone.utc),
+    )
+    other_author = User(
+        email="diger.yazar@gazi.com", password_hash=hash_password("Yazar123!"), first_name="Diğer",
+        last_name="Yazar", role=UserRole.AUTHOR, author_code=generate_author_code(), is_active=True,
+        privacy_notice_accepted_at=datetime.now(timezone.utc),
+    )
+    db_session.add_all([other_lic, other_author])
+    db_session.commit()
+    other_lic_h = auth_headers(client, other_lic.email, "Alici123!")
+    other_auth_h = auth_headers(client, other_author.email, "Yazar123!")
+
+    for resp in (
+        client.get(f"/api/license-requests/{req_id}", headers=other_lic_h),
+        client.get(f"/api/license-requests/{req_id}", headers=other_auth_h),
+        client.post(f"/api/license-requests/{req_id}/decision", headers=other_auth_h, json={"decision": "approved"}),
+        client.post(
+            f"/api/license-requests/{req_id}/pay",
+            headers=other_lic_h,
+            json={"provider": "internal_simulation", "idempotency_key": "key-other-00001", "simulation_scenario": "success"},
+        ),
+    ):
+        assert resp.status_code == 404
+        assert resp.json()["detail"] == "Lisans talebi bulunamadı."
+    assert client.get("/api/license-requests/999999", headers=other_lic_h).status_code == 404

@@ -583,6 +583,9 @@ export function BuyerPanel() {
                                 {formatDate(req.license.starts_on)} –{' '}
                                 {formatDate(req.license.ends_on)}
                               </div>
+                              <div className="muted-text">
+                                {req.usage_report_count} kullanım raporu bildirildi
+                              </div>
                             </div>
                           )}
                         </td>
