@@ -106,7 +106,7 @@ def _load_request(db: Session, request_id: int, *, lock: bool = False) -> Licens
             selectinload(LicenseRequest.terms),
             selectinload(LicenseRequest.licensee_user),
             selectinload(LicenseRequest.approvals),
-            selectinload(LicenseRequest.license),
+            selectinload(LicenseRequest.license).selectinload(License.usage_reports),
             selectinload(LicenseRequest.payments).selectinload(Payment.revenue_shares),
         )
         .execution_options(populate_existing=True)
@@ -136,22 +136,23 @@ def _serialize_request(req: LicenseRequest) -> LicenseRequestResponse:
         approvals=[RequestApprovalResponse.model_validate(a) for a in req.approvals],
         license=LicenseResponse.model_validate(req.license) if req.license else None,
         payments=[PaymentResponse.model_validate(p) for p in req.payments],
+        # FR-4.9.4: talepler listesinde bildirilen kullanım raporu sayısı
+        usage_report_count=len(req.license.usage_reports) if req.license else 0,
     )
 
 
+REQUEST_NOT_FOUND = "Lisans talebi bulunamadı."
+
+
 def _ensure_request_visible(req: LicenseRequest, user: User) -> None:
-    if user.role == UserRole.ADMIN:
-        return
+    """FR-4.8.1, FR-4.8.4: Sistem Yöneticisi talep görmez; görünmeyen talep için 404 (varlık açığa vurulmaz)."""
     if user.role == UserRole.LICENSEE and req.licensee_user_id == user.id:
         return
     if user.role == UserRole.PUBLISHER_STAFF and req.work.publisher_org_id == user.organization_id:
         return
     if user.role == UserRole.AUTHOR and any(link.author_id == user.id for link in req.work.author_links):
         return
-    raise HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN,
-        detail="Bu lisans talebini görüntüleme yetkiniz bulunmamaktadır.",
-    )
+    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=REQUEST_NOT_FOUND)
 
 
 def _create_active_license(
@@ -306,14 +307,15 @@ def create_license_request(
 )
 def list_license_requests(
     req_status: RequestStatus | None = Query(default=None, alias="status"),
-    current_user: User = Depends(get_current_user),
+    # FR-4.8.1: Sistem Yöneticisine lisans talebi gösterilmez
+    current_user: User = Depends(require_roles(UserRole.LICENSEE, UserRole.PUBLISHER_STAFF, UserRole.AUTHOR)),
     db: Session = Depends(get_db),
 ) -> list[LicenseRequestResponse]:
     stmt = select(LicenseRequest).options(
         selectinload(LicenseRequest.work).selectinload(Work.author_links),
         selectinload(LicenseRequest.terms),
         selectinload(LicenseRequest.approvals),
-        selectinload(LicenseRequest.license),
+        selectinload(LicenseRequest.license).selectinload(License.usage_reports),
         selectinload(LicenseRequest.payments).selectinload(Payment.revenue_shares),
     )
 
@@ -372,23 +374,15 @@ def decide_license_request(
     if license_req is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lisans talebi bulunamadı.")
 
+    # Kullanıcının tarafını doğrula; hak sahibi olmayan talebin varlığını göremez (FR-4.8.4)
+    _ensure_request_visible(license_req, current_user)
+    party = ApprovalParty.AUTHOR if current_user.role == UserRole.AUTHOR else ApprovalParty.PUBLISHER
+
     if license_req.status != RequestStatus.AWAITING_APPROVAL:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Bu talep değerlendirme aşamasında değildir (mevcut durum: {license_req.status.value}).",
         )
-
-    # Kullanıcının tarafını doğrula
-    if current_user.role == UserRole.AUTHOR:
-        if not any(link.author_id == current_user.id for link in license_req.work.author_links):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Bu eserin yazarı değilsiniz.")
-        party = ApprovalParty.AUTHOR
-    else:
-        if license_req.work.publisher_org_id != current_user.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN, detail="Bu eserin yayınevi yetkilisi değilsiniz."
-            )
-        party = ApprovalParty.PUBLISHER
 
     # BFR-18: Tekrarlı onay/ret kontrolü
     if any(a.user_id == current_user.id for a in license_req.approvals):
@@ -479,9 +473,7 @@ def accept_license_contract(
     if license_req is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lisans talebi bulunamadı.")
     if license_req.licensee_user_id != licensee_user.id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail="Bu lisans talebi size ait değildir."
-        )
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=REQUEST_NOT_FOUND)
 
     old_status = license_req.status.value
     fee = license_req.terms.fee_amount
@@ -541,9 +533,7 @@ def pay_license_request(
     if license_req is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lisans talebi bulunamadı.")
     if license_req.licensee_user_id != licensee_user.id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail="Bu lisans talebi size ait değildir."
-        )
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=REQUEST_NOT_FOUND)
 
     # BFR-24: İdempotency kontrolü — aynı anahtarla gelen ikinci istek tekrar işlenmez
     existing_payment = db.scalar(

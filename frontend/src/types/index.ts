@@ -271,6 +271,7 @@ export interface LicenseRequest {
   currency: string;
   duration_months: number | null;
   permission_level: PermissionLevel | null;
+  usage_report_count: number;
   licensee_user_id: number;
   licensee_org_id: number | null;
   intended_use: IntendedUse;
