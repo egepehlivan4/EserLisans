@@ -54,6 +54,24 @@ def _aware(dt: datetime) -> datetime:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
+def _expire_stale_invitations(db: Session, work_id: int) -> None:
+    """Süresi dolmuş (14 gün) bekleyen davetleri 'expired' yapar.
+
+    Aksi hâlde yanıtsız davet onay sayımında sayılır, eser onay beklemede kalır ve aynı e-postaya
+    yeniden davet gönderilemez.
+    """
+    now = datetime.now(timezone.utc)
+    for inv in db.scalars(
+        select(Invitation).where(
+            Invitation.work_id == work_id,
+            Invitation.status == InvitationStatus.PENDING,
+        )
+    ).all():
+        if _aware(inv.expires_at) <= now:
+            inv.status = InvitationStatus.EXPIRED
+    db.flush()
+
+
 def _load_work(db: Session, work_id: int) -> Work | None:
     stmt = (
         select(Work)
@@ -719,6 +737,7 @@ def decide_on_terms(
             ).all()
         }
         required_author_ids = {link.author_id for link in work.author_links}
+        _expire_stale_invitations(db, work.id)
         pending_invite_count = db.scalar(
             select(func.count(Invitation.id)).where(
                 Invitation.work_id == work.id,
@@ -882,7 +901,7 @@ def invite_author_to_work(
             status_code=status.HTTP_409_CONFLICT,
             detail="Yazar daveti yalnızca onay bekleyen eserler için gönderilebilir.",
         )
-    now = datetime.now(timezone.utc)
+    _expire_stale_invitations(db, work.id)
     open_invite_total = sum(
         (
             inv.split_percent
@@ -892,7 +911,6 @@ def invite_author_to_work(
                     Invitation.status == InvitationStatus.PENDING,
                 )
             ).all()
-            if _aware(inv.expires_at) > now
         ),
         Decimal("0"),
     )

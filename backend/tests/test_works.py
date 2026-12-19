@@ -1,5 +1,5 @@
 """Sprint 3 testleri: SCRUM-44, SCRUM-46, SCRUM-45, SCRUM-85."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi.testclient import TestClient
 import pytest
@@ -691,3 +691,67 @@ def test_invite_cannot_push_author_shares_over_100_or_touch_licensable_work(
     assert late.status_code == 409
     assert db_session.scalar(select(Invitation).where(Invitation.work_id == work_id)) is None
 
+
+
+def test_expired_invitation_can_be_resent_and_does_not_block_forever(
+    client: TestClient,
+    db_session: Session,
+    approved_publisher_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """İnceleme r3 (Codex): süresi dolan davet onayı ve yeniden daveti kalıcı olarak kilitliyordu."""
+    monkeypatch.setattr(isbn_service, "_fetch_google_books", lambda isbn: None)
+    monkeypatch.setattr(isbn_service, "_fetch_open_library", lambda isbn: None)
+    from app.routers import works as works_router
+
+    monkeypatch.setattr(works_router, "_send_invitation_email", lambda *a, **k: None)
+    author = _create_author(db_session, "kalan.yazar@gazi.com", "Ali", "Yıldız")
+    pub_h = auth_headers(client, approved_publisher_user.email, "Yayinevi123!")
+    resp = client.post(
+        "/api/works",
+        headers=pub_h,
+        json={
+            "isbn": "9780201633610",
+            "title": "Süresi Dolan Davet",
+            "authors": [
+                {"email": author.email, "split_percent": "50"},
+                {"email": "gec.yazar@gazi.com", "split_percent": "50"},
+            ],
+            "terms": {
+                "permission_level": "academic_only",
+                "fee_amount": "1000.00",
+                "author_share_pct": "60",
+                "publisher_share_pct": "40",
+            },
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    work_id = resp.json()["id"]
+
+    old = db_session.scalar(select(Invitation).where(Invitation.work_id == work_id))
+    old.expires_at = datetime.now(timezone.utc) - timedelta(days=1)
+    db_session.commit()
+
+    # Süresi dolan davetin payı boşa çıktı: aynı e-postaya yeniden davet gönderilebilir
+    again = client.post(
+        f"/api/works/{work_id}/invitations",
+        headers=pub_h,
+        json={"email": "gec.yazar@gazi.com", "split_percent": "50"},
+    )
+    assert again.status_code == 201, again.text
+    db_session.expire_all()
+    statuses = sorted(
+        i.status.value for i in db_session.scalars(select(Invitation).where(Invitation.work_id == work_id))
+    )
+    assert statuses == ["expired", "pending"]
+
+    # Mevcut yazar onaylasa da paylar %100 olmadan eser lisansa açılmaz
+    author_h = auth_headers(client, author.email, "YazarSifre123!")
+    terms_id = client.get(f"/api/works/{work_id}", headers=author_h).json()["current_terms"]["id"]
+    approve = client.post(
+        f"/api/works/{work_id}/terms/{terms_id}/decision",
+        headers=author_h,
+        json={"decision": "approved"},
+    )
+    assert approve.status_code == 200
+    assert approve.json()["status"] == "pending_approval"
