@@ -409,3 +409,83 @@ def test_terms_default_permission_and_duration(
     assert resp.status_code == 201, resp.text
     assert resp.json()["current_terms"]["permission_level"] == "unavailable"
     assert resp.json()["current_terms"]["duration_months"] == 36
+
+
+def test_revision_request_with_proposed_values_shown_to_publisher(
+    client: TestClient,
+    db_session: Session,
+    approved_publisher_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """FR-4.4.3, FR-4.4.4, FR-4.4.5: açıklama 5–1000 karakter, önerilen pay (tam sayı) ve bedel;
+    yayınevi önerilen değerlerle %15 komisyon sonrası kendi payını görür."""
+    monkeypatch.setattr(isbn_service, "_fetch_google_books", lambda isbn: None)
+    monkeypatch.setattr(isbn_service, "_fetch_open_library", lambda isbn: None)
+    author = _create_author(db_session, "revizyon@yazar.com", "Rev", "Yazar")
+    pub_h = auth_headers(client, approved_publisher_user.email, "Yayinevi123!")
+    auth_h = auth_headers(client, author.email, "YazarSifre123!")
+    work = client.post(
+        "/api/works",
+        headers=pub_h,
+        json={
+            "isbn": "9780306406157",
+            "title": "Revizyon Eseri",
+            "authors": [{"author_code": author.author_code, "split_percent": "100"}],
+            "terms": {
+                "permission_level": "commercial_included",
+                "fee_amount": "10000.00",
+                "author_share_pct": "60",
+                "publisher_share_pct": "40",
+            },
+        },
+    ).json()
+    url = f"/api/works/{work['id']}/terms/{work['current_terms']['id']}/decision"
+
+    too_short = client.post(url, headers=auth_h, json={"decision": "revision_requested", "comment": "kısa"})
+    assert too_short.status_code == 422
+    non_int = client.post(
+        url, headers=auth_h,
+        json={"decision": "revision_requested", "comment": "Pay artsın lütfen.", "proposed_author_share_pct": 70.5},
+    )
+    assert non_int.status_code == 422
+    approve_with_values = client.post(
+        url, headers=auth_h, json={"decision": "approved", "proposed_fee_amount": "1"}
+    )
+    assert approve_with_values.status_code == 422
+
+    ok = client.post(
+        url,
+        headers=auth_h,
+        json={
+            "decision": "revision_requested",
+            "comment": "Yazar payı %70, bedel 12.000 TL olsun.",
+            "proposed_author_share_pct": 70,
+            "proposed_fee_amount": "12000.00",
+        },
+    )
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["status"] == "pending_approval"
+
+    pub_view = client.get(f"/api/works/{work['id']}", headers=pub_h).json()
+    approval = pub_view["current_terms"]["approvals"][0]
+    assert pub_view["current_terms"]["status"] == "revision_requested"
+    assert approval["comment"] == "Yazar payı %70, bedel 12.000 TL olsun."
+    assert approval["proposed_author_share_pct"] == 70
+    assert approval["proposed_fee_amount"] == "12000.00"
+    # 12.000 − 1.800 komisyon = 10.200; yazar %70 = 7.140; yayınevi = 3.060
+    assert approval["proposed_publisher_amount"] == "3060.00"
+
+
+def test_turkish_formatting_helpers():
+    """YER-2, YER-3: 10.000,00 TL ve GG.AA.YYYY biçimleri."""
+    from datetime import date, datetime, timezone
+    from decimal import Decimal
+
+    from app.core.turkce import format_date_tr, format_decimal_tr, format_tl
+
+    assert format_tl(Decimal("10000")) == "10.000,00 TL"
+    assert format_tl(Decimal("1234567.5")) == "1.234.567,50 TL"
+    assert format_decimal_tr(Decimal("0.05")) == "0,05"
+    assert format_date_tr(date(2026, 12, 1)) == "01.12.2026"
+    # 31.12 23:30 UTC → İstanbul'da 01.01
+    assert format_date_tr(datetime(2026, 12, 31, 21, 30, tzinfo=timezone.utc)) == "01.01.2027"

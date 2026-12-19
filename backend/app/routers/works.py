@@ -12,6 +12,7 @@ from app.api.deps import get_current_user, require_publisher, require_roles
 from app.config import ayarlar
 from app.core.audit import get_client_ip, record_audit
 from app.core.email import send_transactional_email
+from app.core.turkce import format_tl
 from app.database import get_db
 from app.models.catalog import IsbnCatalog, LicenseTerms, TermsApproval, Work, WorkAuthor
 from app.models.enums import (
@@ -38,6 +39,7 @@ from app.schemas.works import (
     WorkCreateRequest,
     WorkResponse,
 )
+from app.services.revenue_service import publisher_amount_for
 from app.services.isbn_service import (
     lookup_isbn_hybrid,
     normalize_turkish,
@@ -99,11 +101,25 @@ def _serialize_work(db: Session, work: Work) -> WorkResponse:
             for link in work.author_links
         ],
         pending_invitations=[InvitationResponse.model_validate(inv) for inv in pending_invites],
-        current_terms=(
-            LicenseTermsResponse.model_validate(current_terms) if current_terms else None
-        ),
-        terms_versions=[LicenseTermsResponse.model_validate(t) for t in terms_sorted],
+        current_terms=_terms_response(current_terms) if current_terms else None,
+        terms_versions=[_terms_response(t) for t in terms_sorted],
     )
+
+
+def _terms_response(terms: LicenseTerms) -> LicenseTermsResponse:
+    """Koşul sürümünü döndürür; revizyon önerilerine yayınevine düşecek tutarı ekler (FR-4.4.5)."""
+    resp = LicenseTermsResponse.model_validate(terms)
+    for approval in resp.approvals:
+        if approval.proposed_author_share_pct is None and approval.proposed_fee_amount is None:
+            continue
+        fee = approval.proposed_fee_amount if approval.proposed_fee_amount is not None else terms.fee_amount
+        share = (
+            Decimal(approval.proposed_author_share_pct)
+            if approval.proposed_author_share_pct is not None
+            else terms.author_share_pct
+        )
+        approval.proposed_publisher_amount = publisher_amount_for(fee_amount=fee, author_share_pct=share)
+    return resp
 
 
 def _create_invitation(
@@ -632,7 +648,9 @@ def decide_on_terms(
             terms_id=terms.id,
             author_id=author_user.id,
             decision=payload.decision,
-            comment=payload.comment,
+            comment=payload.comment.strip() if payload.comment else None,
+            proposed_author_share_pct=payload.proposed_author_share_pct,
+            proposed_fee_amount=payload.proposed_fee_amount,
         )
     )
     db.flush()
@@ -681,19 +699,33 @@ def decide_on_terms(
             "terms_status": terms.status.value,
             "work_status": work.status.value,
             "comment": payload.comment,
+            "proposed_author_share_pct": payload.proposed_author_share_pct,
+            "proposed_fee_amount": (
+                str(payload.proposed_fee_amount) if payload.proposed_fee_amount is not None else None
+            ),
         },
         ip_address=get_client_ip(request),
     )
     db.commit()
 
     if work.publisher:
+        is_revision = payload.decision == ApprovalDecision.REVISION_REQUESTED
+        decision_text = "revizyon istedi" if is_revision else "koşulları onayladı"
+        lines = [
+            f"Yazar {author_user.first_name} {author_user.last_name}, '{work.title}' eseri için "
+            f"{terms.version_no}. koşul sürümünde {decision_text}.",
+        ]
+        if is_revision:
+            lines.append(f"Açıklama: {payload.comment.strip()}")
+            if payload.proposed_author_share_pct is not None:
+                lines.append(f"Önerilen yazar payı: %{payload.proposed_author_share_pct}")
+            if payload.proposed_fee_amount is not None:
+                lines.append(f"Önerilen lisans bedeli: {format_tl(payload.proposed_fee_amount)}")
+        lines.append(f"Eserler sayfası: {ayarlar().uygulama_adresi}/publisher")
         send_transactional_email(
             to_email=work.publisher.corporate_email,
-            subject=f"Yazar kararı ({payload.decision.value}): {work.title}",
-            body=(
-                f"Yazar {author_user.first_name} {author_user.last_name}, '{work.title}' eseri için "
-                f"v{terms.version_no} teklifinde '{payload.decision.value}' kararı verdi."
-            ),
+            subject=f"Yazar kararı: {work.title}",
+            body="\n".join(lines),
         )
 
     loaded = _load_work(db, work.id)

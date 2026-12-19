@@ -102,3 +102,16 @@ def calculate_revenue_shares(
         publisher_amount=publisher_amount,
         author_allocations=allocations,
     )
+
+def publisher_amount_for(
+    *, fee_amount: Decimal, author_share_pct: Decimal, commission_rate: Decimal | None = None
+) -> Decimal:
+    """Verilen bedel ve yazar payıyla yapılacak bir lisansta yayınevine düşecek tutar (FR-4.4.5).
+
+    Yayınevi payı yazar sayısından bağımsızdır: bedel − komisyon − yazar havuzu.
+    """
+    rate = commission_rate if commission_rate is not None else ayarlar().komisyon_orani
+    total = _q2(Decimal(fee_amount))
+    platform_amount = _q2(total * rate)
+    author_pool = _q2((total - platform_amount) * Decimal(author_share_pct) / _HUNDRED)
+    return total - platform_amount - author_pool

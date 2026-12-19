@@ -39,6 +39,9 @@ export function AuthorPanel() {
   // Revizyon talebi kutusu
   const [revisingWorkId, setRevisingWorkId] = useState<number | null>(null);
   const [revisionComment, setRevisionComment] = useState('');
+  // FR-4.4.3: isteğe bağlı önerilen yazar payı (tam sayı) ve bedel (TL)
+  const [proposedShare, setProposedShare] = useState('');
+  const [proposedFee, setProposedFee] = useState('');
 
   // Lisans talebi ret kutusu
   const [rejectingReqId, setRejectingReqId] = useState<number | null>(null);
@@ -79,8 +82,14 @@ export function AuthorPanel() {
     decision: 'approved' | 'revision_requested',
     comment?: string
   ) => {
-    if (decision === 'revision_requested' && !(comment || '').trim()) {
-      setError('Revizyon talebi için açıklama yazmalısınız.');
+    const isRevision = decision === 'revision_requested';
+    const trimmedComment = (comment || '').trim();
+    if (isRevision && (trimmedComment.length < 5 || trimmedComment.length > 1000)) {
+      setError('Revizyon açıklaması 5 ile 1000 karakter arasında olmalıdır.');
+      return;
+    }
+    if (isRevision && proposedShare.trim() && !/^(100|[1-9]?\d)$/.test(proposedShare.trim())) {
+      setError('Önerilen yazar payı 0 ile 100 arasında bir tam sayı olmalıdır.');
       return;
     }
     setError('');
@@ -92,13 +101,21 @@ export function AuthorPanel() {
           method: 'POST',
           body: JSON.stringify({
             decision,
-            comment: comment?.trim() || null,
+            comment: trimmedComment || null,
+            ...(isRevision && proposedShare.trim()
+              ? { proposed_author_share_pct: Number(proposedShare.trim()) }
+              : {}),
+            ...(isRevision && proposedFee.trim()
+              ? { proposed_fee_amount: proposedFee.trim().replace(',', '.') }
+              : {}),
           }),
         }
       );
       setWorks((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
       setRevisingWorkId(null);
       setRevisionComment('');
+      setProposedShare('');
+      setProposedFee('');
       setFeedback(
         decision === 'approved'
           ? `"${updated.title}" koşulları onaylandı.`
@@ -331,6 +348,35 @@ export function AuthorPanel() {
                                   }
                                   placeholder="Örn: Yazar payının %65 olmasını talep ediyorum."
                                 />
+                              </div>
+                              <div className="form-grid">
+                                <div className="form-group">
+                                  <label htmlFor={`rev-share-${w.id}`}>
+                                    Önerilen yazar payı (%, isteğe bağlı)
+                                  </label>
+                                  <input
+                                    id={`rev-share-${w.id}`}
+                                    type="number"
+                                    min={0}
+                                    max={100}
+                                    step={1}
+                                    value={proposedShare}
+                                    onChange={(e) => setProposedShare(e.target.value)}
+                                  />
+                                </div>
+                                <div className="form-group">
+                                  <label htmlFor={`rev-fee-${w.id}`}>
+                                    Önerilen lisans bedeli (TL, isteğe bağlı)
+                                  </label>
+                                  <input
+                                    id={`rev-fee-${w.id}`}
+                                    type="number"
+                                    min={0}
+                                    step="0.01"
+                                    value={proposedFee}
+                                    onChange={(e) => setProposedFee(e.target.value)}
+                                  />
+                                </div>
                               </div>
                               <div className="action-group">
                                 <button

@@ -88,11 +88,19 @@ class WorkCreateRequest(BaseModel):
 class TermsDecisionRequest(BaseModel):
     decision: Literal[ApprovalDecision.APPROVED, ApprovalDecision.REVISION_REQUESTED]
     comment: str | None = Field(default=None, max_length=1000)
+    # FR-4.4.3: önerilen yazar payı tam sayı (0–100), önerilen bedel sayısal (TL); isteğe bağlı
+    proposed_author_share_pct: int | None = Field(default=None, ge=0, le=100)
+    proposed_fee_amount: Decimal | None = Field(
+        default=None, ge=0, le=Decimal("9999999999.99"), decimal_places=2
+    )
 
     @model_validator(mode="after")
     def validate_comment(self) -> "TermsDecisionRequest":
-        if self.decision == ApprovalDecision.REVISION_REQUESTED and not (self.comment or "").strip():
-            raise ValueError("Revizyon talebinde açıklama (comment) belirtilmelidir.")
+        if self.decision == ApprovalDecision.REVISION_REQUESTED:
+            if len((self.comment or "").strip()) < 5:
+                raise ValueError("Revizyon açıklaması 5 ile 1000 karakter arasında olmalıdır.")
+        elif self.proposed_author_share_pct is not None or self.proposed_fee_amount is not None:
+            raise ValueError("Önerilen pay ve bedel yalnızca revizyon talebinde girilebilir.")
         return self
 
 
@@ -134,6 +142,10 @@ class TermsApprovalResponse(BaseModel):
     author_id: int
     decision: ApprovalDecision
     comment: str | None = None
+    proposed_author_share_pct: int | None = None
+    proposed_fee_amount: Decimal | None = None
+    # FR-4.4.5: önerilen değerlerle yapılacak lisansta %15 komisyondan sonra yayınevine düşecek tutar
+    proposed_publisher_amount: Decimal | None = None
     decided_at: datetime
 
 

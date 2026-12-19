@@ -159,6 +159,9 @@ export interface TermsApproval {
   author_id: number;
   decision: ApprovalDecision;
   comment: string | null;
+  proposed_author_share_pct: number | null;
+  proposed_fee_amount: DecimalValue | null;
+  proposed_publisher_amount: DecimalValue | null;
   decided_at: string;
 }
 

@@ -10,6 +10,7 @@ import type {
   PermissionLevel,
   RevenueSummaryResponse,
   UsageReport,
+  TermsApproval,
   Work,
 } from '../types';
 import {
@@ -32,6 +33,14 @@ interface AuthorRowForm {
   value: string;
   splitPercent: string;
   verifiedName?: string;
+}
+
+// Eserin güncel koşul sürümünde yazarın son revizyon talebi (FR-4.4.5)
+function latestRevision(work: Work): TermsApproval | null {
+  const t = work.current_terms;
+  if (!t || t.status !== 'revision_requested') return null;
+  const revisions = t.approvals.filter((a) => a.decision === 'revision_requested');
+  return revisions.length ? revisions[revisions.length - 1] : null;
 }
 
 export function PublisherPanel() {
@@ -241,11 +250,15 @@ export function PublisherPanel() {
 
   const openTermsModal = (work: Work) => {
     const t = work.current_terms;
+    // 4.3 A1: revizyona yanıtta form yazarın önerdiği oran ve bedelle doldurulur.
+    const revision = latestRevision(work);
     setTermsModalWork(work);
     setEditPerm(t?.permission_level ?? 'academic_only');
-    setEditFee(String(t?.fee_amount ?? '10000'));
+    setEditFee(String(revision?.proposed_fee_amount ?? t?.fee_amount ?? '10000'));
     setEditDuration(String(t?.duration_months ?? 36));
-    setEditAuthorShare(String(t?.author_share_pct ?? '60'));
+    setEditAuthorShare(
+      String(revision?.proposed_author_share_pct ?? t?.author_share_pct ?? '60')
+    );
     setEditNote('');
   };
 
@@ -817,17 +830,27 @@ export function PublisherPanel() {
                                     {tMeta.label}
                                   </span>
                                 )}
-                                {t.revision_note && (
-                                  <div
-                                    style={{
-                                      fontSize: '0.8rem',
-                                      color: 'var(--rose-text)',
-                                      marginTop: 4,
-                                    }}
-                                  >
-                                    Not: {t.revision_note}
-                                  </div>
-                                )}
+                                {t.approvals
+                                  .filter((a) => a.decision === 'revision_requested')
+                                  .map((a) => (
+                                    <div key={a.id} className="sub-panel" style={{ fontSize: '0.85rem' }}>
+                                      <div>
+                                        <strong>Yazarın revizyon açıklaması:</strong> {a.comment}
+                                      </div>
+                                      {a.proposed_author_share_pct !== null && (
+                                        <div>Önerilen yazar payı: %{a.proposed_author_share_pct}</div>
+                                      )}
+                                      {a.proposed_fee_amount !== null && (
+                                        <div>Önerilen bedel: {formatMoney(a.proposed_fee_amount)}</div>
+                                      )}
+                                      {a.proposed_publisher_amount !== null && (
+                                        <div>
+                                          Bu değerlerle %15 komisyondan sonra yayınevine düşecek tutar:{' '}
+                                          <strong>{formatMoney(a.proposed_publisher_amount)}</strong>
+                                        </div>
+                                      )}
+                                    </div>
+                                  ))}
                               </>
                             ) : (
                               '—'
@@ -845,7 +868,9 @@ export function PublisherPanel() {
                                 className="btn-soft"
                                 onClick={() => openTermsModal(w)}
                               >
-                                Koşul Güncelle
+                                {t?.status === 'revision_requested'
+                                  ? 'Revizyona yanıt ver'
+                                  : 'Koşulları değiştir'}
                               </button>
                               <button
                                 type="button"
@@ -1144,6 +1169,11 @@ export function PublisherPanel() {
             <p className="muted-text" style={{ marginBottom: '1rem' }}>
               Yeni bir koşul sürümü oluşturulur ve yazar onayına gönderilir.
             </p>
+            {latestRevision(termsModalWork)?.comment && (
+              <div className="info-box">
+                <strong>Yazarın açıklaması:</strong> {latestRevision(termsModalWork)?.comment}
+              </div>
+            )}
             <form onSubmit={handleProposeTerms}>
               <div className="form-group">
                 <label htmlFor="edit-perm">İzin Seviyesi</label>
