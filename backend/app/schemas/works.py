@@ -42,8 +42,9 @@ class WorkAuthorInput(BaseModel):
 
     @model_validator(mode="after")
     def require_code_or_email(self) -> "WorkAuthorInput":
-        if not self.author_code and not self.email:
-            raise ValueError("Her yazar için author_code veya email belirtilmelidir.")
+        # FR-4.2.6: her yazar için Yazar ID ya da e-postadan yalnızca biri verilmelidir.
+        if bool(self.author_code) == bool(self.email):
+            raise ValueError("Her yazar için Yazar ID ya da e-posta adresinden yalnızca biri girilmelidir.")
         return self
 
 

@@ -296,12 +296,13 @@ def create_work(
                 )
         elif author_in.email:
             norm_email = author_in.email.strip().lower()
-            author = db.scalar(
-                select(User).where(
-                    User.role == UserRole.AUTHOR,
-                    func.lower(User.email) == norm_email,
+            author = db.scalar(select(User).where(func.lower(User.email) == norm_email))
+            # FR-4.2.8: yazar rolünde olmayan bir hesaba ait e-posta reddedilir.
+            if author is not None and author.role != UserRole.AUTHOR:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"{norm_email} adresi yazar rolünde olmayan bir hesaba ait; bu kişi yazar olarak seçilemez.",
                 )
-            )
             if author is None:
                 if norm_email in seen_invite_emails:
                     raise HTTPException(
