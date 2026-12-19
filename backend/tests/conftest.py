@@ -67,6 +67,11 @@ def _compile_create_index_sqlite(element, compiler, **kw):
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 
+# Yalnızca gerçek PostgreSQL'de anlamlı testler (tetikleyiciler, satır kilidi, kısmi benzersiz indeksler)
+postgres_only = pytest.mark.skipif(
+    not TEST_DATABASE_URL, reason="PostgreSQL'e özgü; TEST_DATABASE_URL ile çalıştırın"
+)
+
 
 @pytest.fixture(scope="session")
 def _pg_migrated() -> None:

@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.models.audit import AuditLog
 from app.models.identity import User
-from tests.conftest import auth_headers
+from tests.conftest import auth_headers, postgres_only
 from tests.test_revenue_and_licensing import _setup_approved_work
 
 
@@ -290,3 +290,29 @@ def test_usage_reports_in_date_order_and_counted_in_request_list(
     assert [r["description"] for r in reports] == ["Birinci bildirim metni.", "İkinci bildirim metni."]
     listed = {r["id"]: r for r in client.get("/api/license-requests", headers=pub_h).json()}
     assert listed[req_id]["usage_report_count"] == 2
+
+
+@postgres_only
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "UPDATE audit_log SET action = 'degistirildi'",
+        "DELETE FROM audit_log",
+        "TRUNCATE audit_log",
+    ],
+)
+def test_pg_audit_log_is_append_only_at_database_level(
+    client: TestClient, db_session: Session, approved_publisher_user: User, statement: str
+):
+    """FR-4.10.4: ORM'yi atlayan ham SQL de işlem geçmişini değiştiremez (tetikleyici)."""
+    from sqlalchemy import text
+    from sqlalchemy.exc import DBAPIError
+
+    auth_headers(client, approved_publisher_user.email, "Yayinevi123!")  # en az bir giriş kaydı
+    client.post("/api/auth/login", json={"email": approved_publisher_user.email, "password": "yanlis"})
+    before = db_session.execute(text("SELECT count(*) FROM audit_log")).scalar()
+    assert before > 0
+    with pytest.raises(DBAPIError, match="audit_log table is append-only"):
+        db_session.execute(text(statement))
+    db_session.rollback()
+    assert db_session.execute(text("SELECT count(*) FROM audit_log")).scalar() == before

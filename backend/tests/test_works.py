@@ -12,7 +12,7 @@ from app.models.enums import CatalogSource, InvitationStatus, UserRole
 from app.models.identity import Invitation, User
 from app.services import isbn_service
 from app.services.isbn_service import normalize_turkish, validate_and_normalize_isbn
-from tests.conftest import auth_headers
+from tests.conftest import auth_headers, postgres_only
 
 
 def _create_author(db: Session, email: str, first_name: str, last_name: str) -> User:
@@ -604,3 +604,30 @@ def test_suspended_publisher_works_hidden_from_licensees(
         json={"work_id": work_id, "intended_use": "commercial", "purpose_description": "Model eğitimi amaçlı talep."},
     )
     assert req.status_code == 409
+
+
+@postgres_only
+def test_pg_one_approved_terms_version_per_work(
+    client: TestClient, db_session: Session, approved_publisher_user: User
+):
+    """FR-4.3.9: kısmi benzersiz indeks bir esere ikinci onaylı koşul sürümü yazılmasını engeller."""
+    from decimal import Decimal
+
+    from sqlalchemy.exc import IntegrityError
+
+    from app.models.catalog import LicenseTerms
+    from app.models.enums import PermissionLevel, TermsStatus
+
+    author = _create_author(db_session, "pg.terms@yazar.com", "Pg", "Yazar")
+    [work_id] = _seed_licensable_works(db_session, approved_publisher_user, author, ["Tek Onaylı Sürüm"])
+    db_session.add(
+        LicenseTerms(
+            work_id=work_id, version_no=2, permission_level=PermissionLevel.ACADEMIC_ONLY,
+            fee_amount=Decimal("50"), duration_months=12, author_share_pct=Decimal("50"),
+            publisher_share_pct=Decimal("50"), status=TermsStatus.APPROVED,
+            proposed_by_user_id=approved_publisher_user.id,
+        )
+    )
+    with pytest.raises(IntegrityError, match="uq_license_terms_one_approved_per_work"):
+        db_session.flush()
+    db_session.rollback()
