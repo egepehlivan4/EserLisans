@@ -13,7 +13,7 @@ from app.services import isbn_service
 from app.services.revenue_service import calculate_revenue_shares
 from tests.conftest import auth_headers
 
-# B7 Ölçütü: En az 20 elle hesaplanmış senaryo (burada 22 tek yazarlı + 2 çoklu yazarlı = 24 senaryo)
+# B7 Ölçütü: En az 20 elle hesaplanmış senaryo (22 tek yazarlı + 6 çoklu yazarlı = 28 senaryo)
 B7_SINGLE_AUTHOR_SCENARIOS = [
     # (bedel, yazar_%, yayinevi_%, beklenen_platform, beklenen_yazar, beklenen_yayinevi)
     ("10000.00", "60", "40", "1500.00", "5100.00", "3400.00"),
@@ -66,30 +66,45 @@ def test_b7_revenue_share_exact_calculations(
     assert res.platform_amount + res.publisher_amount + res.author_allocations[0].amount == Decimal(total)
 
 
-def test_b7_multi_author_splits_and_validation():
-    # Senaryo 23: 3 eşit yazar (%33.33 / %33.33 / %33.34)
-    res1 = calculate_revenue_shares(
-        total_amount=Decimal("1000.00"),
-        author_share_pct=Decimal("60"),
-        publisher_share_pct=Decimal("40"),
-        author_splits=[(10, Decimal("33.33")), (11, Decimal("33.33")), (12, Decimal("33.34"))],
-    )
-    assert res1.platform_amount == Decimal("150.00")
-    assert res1.publisher_amount == Decimal("340.00")
-    assert sum(a.amount for a in res1.author_allocations) == Decimal("510.00")
+# B7 çoklu yazar senaryoları (elle hesaplanmış). Her yazar = round(havuz × pay / 100);
+# yayınevi = bedel − komisyon − yazarlar toplamı; kuruş farkı yayınevine yansır (FR-4.7.8, BR-7).
+B7_MULTI_AUTHOR_SCENARIOS = [
+    # (bedel, yazar_%, yazar payları, beklenen_platform, beklenen_yazarlar, beklenen_yayinevi)
+    # havuz 510,00 → 169,98 + 169,98 + 170,03 = 509,99; fark 0,01 yayınevine (340,00 → 340,01)
+    ("1000.00", "60", ["33.33", "33.33", "33.34"], "150.00", ["169.98", "169.98", "170.03"], "340.01"),
+    # havuz 60,10 → 42,07 + 18,03; fark yok
+    ("101.01", "70", ["70", "30"], "15.15", ["42.07", "18.03"], "25.76"),
+    # yayınevi oranı %0 olsa da kuruş farkı yayınevine: havuz 0,85 → 0,28 × 3 = 0,84
+    ("1.00", "100", ["33.33", "33.33", "33.34"], "0.15", ["0.28", "0.28", "0.28"], "0.01"),
+    # komisyon 15,00; havuz round(84,99 × 0,455) = 38,67 → 23,20 + 15,47
+    ("99.99", "45.5", ["60", "40"], "15.00", ["23.20", "15.47"], "46.32"),
+    # dört eşit yazar: havuz 6532,40 → 1633,10 × 4
+    ("12345.67", "62.25", ["25", "25", "25", "25"], "1851.85", ["1633.10"] * 4, "3961.42"),
+    # yarım kuruş yukarı yazarları havuzun üstüne çıkarır (0,02 + 0,02 > 0,03): fazlalık son yazardan düşer
+    ("0.04", "100", ["50", "50"], "0.01", ["0.02", "0.01"], "0.00"),
+]
 
-    # Senaryo 24: 2 yazar (%70 / %30), tekil kuruşlu bedel
-    res2 = calculate_revenue_shares(
-        total_amount=Decimal("101.01"),
-        author_share_pct=Decimal("70"),
-        publisher_share_pct=Decimal("30"),
-        author_splits=[(10, Decimal("70")), (11, Decimal("30"))],
-    )
-    total_distributed = (
-        res2.platform_amount + res2.publisher_amount + sum(a.amount for a in res2.author_allocations)
-    )
-    assert total_distributed == Decimal("101.01")
 
+@pytest.mark.parametrize(
+    "total,author_pct,splits,exp_platform,exp_authors,exp_pub",
+    B7_MULTI_AUTHOR_SCENARIOS,
+)
+def test_b7_multi_author_rounding_remainder_goes_to_publisher(
+    total: str, author_pct: str, splits: list[str], exp_platform: str, exp_authors: list[str], exp_pub: str
+):
+    res = calculate_revenue_shares(
+        total_amount=Decimal(total),
+        author_share_pct=Decimal(author_pct),
+        publisher_share_pct=Decimal("100") - Decimal(author_pct),
+        author_splits=[(i, Decimal(sp)) for i, sp in enumerate(splits)],
+    )
+    assert res.platform_amount == Decimal(exp_platform)
+    assert [a.amount for a in res.author_allocations] == [Decimal(x) for x in exp_authors]
+    assert res.publisher_amount == Decimal(exp_pub)
+    assert res.platform_amount + res.publisher_amount + sum(a.amount for a in res.author_allocations) == Decimal(total)
+
+
+def test_b7_validation():
     with pytest.raises(ValueError):
         calculate_revenue_shares(
             total_amount=Decimal("100.00"),
