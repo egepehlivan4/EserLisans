@@ -355,3 +355,55 @@ def test_csv_with_no_requests_has_only_header(client: TestClient, approved_publi
     assert lines == ["Talep No;Lisans No;ISBN;Eser;Yazar;Lisans Alıcısı;İzin Seviyesi;Kullanım Amacı;"
                      "Lisans Bedeli;Para Birimi;Durum;Başlangıç;Bitiş;Pay Tutarı;Platform Komisyonu;"
                      "Kullanım Raporu Sayısı;Oluşturulma Tarihi"]
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        ("=HYPERLINK(\"http://kotu\";\"x\")", "'=HYPERLINK(\"http://kotu\";\"x\")"),
+        ("+SUM(1;1)", "'+SUM(1;1)"),
+        ("-2+3", "'-2+3"),
+        ("@cmd", "'@cmd"),
+        ("\t=1", "'\t=1"),
+        ("Normal Başlık", "Normal Başlık"),
+        ("a=b", "a=b"),
+        ("10000,00", "10000,00"),
+        ("", ""),
+        (7, 7),
+    ],
+)
+def test_csv_safe_escapes_formula_cells(value, expected):
+    from app.routers.reports import _csv_safe
+
+    assert _csv_safe(value) == expected
+
+
+def test_csv_export_neutralises_formula_injection(
+    client: TestClient,
+    db_session: Session,
+    approved_publisher_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """R4: kullanıcı girdisi (eser başlığı, alıcı ve yazar adı) Excel'de formül olarak çalışmaz."""
+    from app.models.catalog import Work
+    from app.models.enums import UserRole
+
+    _, _, pub_h, _, _ = _activate_paid_license(
+        client, db_session, approved_publisher_user, monkeypatch, isbn="9780134685991"
+    )
+    db_session.scalar(select(Work)).title = '=HYPERLINK("http://kotu.example";"tikla")'
+    licensee = db_session.scalar(select(User).where(User.role == UserRole.LICENSEE))
+    licensee.first_name, licensee.last_name = "+SUM(1;1)", "Alıcı"
+    author = db_session.scalar(select(User).where(User.role == UserRole.AUTHOR))
+    author.first_name, author.last_name = "@cmd", "Yazar"
+    db_session.commit()
+
+    resp = client.get("/api/reports/licenses/export", headers=pub_h)
+    assert resp.status_code == 200
+    row = next(csv.DictReader(io.StringIO(resp.content.decode("utf-8-sig")), delimiter=";"))
+    assert row["Eser"] == '\'=HYPERLINK("http://kotu.example";"tikla")'
+    assert row["Lisans Alıcısı"] == "'+SUM(1;1) Alıcı"
+    assert row["Yazar"] == "'@cmd Yazar"
+    # Sayısal ve normal hücreler değişmez
+    assert row["Lisans Bedeli"] == "10000,00"
+    assert row["ISBN"] == "9780134685991"

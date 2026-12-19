@@ -13,8 +13,8 @@ Bu belgenin **0. bölümü Aşama 2 (düzeltme) sonucudur** ve teslimde "bilinen
 
 | Komut | Aşama 1 | Aşama 2 sonu |
 |---|---|---|
-| `pytest --cov=app` (SQLite, CI ile aynı) | 70 passed, %89 | **489 passed, 6 skipped** (yalnızca PostgreSQL testleri), **%92** |
-| `TEST_DATABASE_URL=… pytest --cov=app` (PostgreSQL 18, `alembic upgrade head` ile) | çalıştırılmadı | **495 passed**, **%92** |
+| `pytest --cov=app` (SQLite, CI ile aynı) | 70 passed, %89 | **500 passed, 6 skipped** (yalnızca PostgreSQL testleri), **%92** |
+| `TEST_DATABASE_URL=… pytest --cov=app` (PostgreSQL 18, `alembic upgrade head` ile) | çalıştırılmadı | **506 passed**, **%92** |
 | `npm run build` | başarılı | başarılı |
 | `docker compose up -d --build` | yalnızca veritabanı | **5 servis ayakta** (db, migrate, backend, scheduler, web) |
 
@@ -97,14 +97,14 @@ Düzeltilen Kritik/Yüksek bulgular:
 
 ### 0.6 Review notları (düzeltilmedi — Orta/Düşük önem)
 
-Kullanıcı kuralı gereği yalnızca Kritik/Yüksek bulgular düzeltildi; aşağıdakiler bilinen not olarak bırakıldı.
+Kullanıcı kuralı gereği yalnızca Kritik/Yüksek bulgular düzeltildi; aşağıdakiler bilinen not olarak bırakıldı (sonradan düzeltilenler "Düzeltildi" diye işaretli).
 
 | # | Kaynak | Yer | Not | Önerilen düzeltme |
 |---|---|---|---|---|
 | R1 | BHR r1, Codex r1 | `works.py` (koşul kararı, kullanılamaz işaretleme), `reports.py` (kullanım raporu), `licensing.py` (talep oluşturma) | Görmediği kayıt için 404 yerine 403/409 dönüyor; kaydın varlığı sızıyor (Tablo 37). | Bu uçlarda görünürlük koşulu tutmazsa 404 "… bulunamadı." |
 | R2 | BHR r1 | `licensing.py` ödeme | 7 günlük ödeme süresi (BR-12) yalnızca gece görevinde uygulanıyor; görev çalışmadan önce süresi geçen talep ödenebiliyor. | Ödemede `contract_accepted_at + 7 gün < şimdi` ise 409. |
 | R3 | Codex r1 | migration `a1c3e5f70004` | Yükseltmeden önce `awaiting_payment` olan talepler `contract_accepted_at = NULL` alıyor; günlük görev bunları hiç zaman aşımına uğratmıyor. Pilotta veri yok; üretim verisi varsa önemli. | Migration'da `updated_at` ile doldurma. |
-| R4 | BHR r1 | `reports.py` CSV | CSV formül enjeksiyonu: `=`, `+`, `-`, `@` ile başlayan ad/başlık Excel'de formül olarak çalışabilir. | Bu karakterle başlayan hücrelerin başına `'` eklemek. |
+| R4 | BHR r1 | `reports.py` CSV | **Düzeltildi:** `=`, `+`, `-`, `@` (ayrıca tab ve satır başı) ile başlayan metin hücrelerinin başına `'` ekleniyor; sayı hücreleri değişmiyor. Test: `test_csv_export_neutralises_formula_injection`, `test_csv_safe_escapes_formula_cells`. | — |
 | R5 | BHR r1 | `docker-compose.yml` | `MIGRATION_DATABASE_URL` (şema sahibi parolası) backend ve scheduler konteynerlerine de geçiyor. | Yalnızca `migrate` servisine vermek. |
 | R6 | BHR r1 | `core/security.py` | Hız sınırlayıcının sözlükleri rastgele e-postalarla sınırsız büyüyebilir (tek süreç, bellek). | Süresi geçen anahtarları periyodik temizlemek / üst sınır. |
 | R7 | BHR r1 | `frontend/nginx.conf` | `/docs`, `/redoc`, `/openapi.json` dışarıya açık. `/assets/` bloğu `Referrer-Policy` başlığını düşürüyor. | Üretimde dokümanları kapatmak; başlığı bloğa da eklemek. |

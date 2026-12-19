@@ -366,6 +366,18 @@ CSV_HEADERS = [
 ]
 
 
+# R4 (CSV formül enjeksiyonu): Excel bu karakterlerle başlayan hücreyi formül olarak çalıştırır.
+# Tab ve satır başı da aynı saldırı sınıfındandır (OWASP).
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_safe(value: object) -> object:
+    """Formül gibi başlayan metin hücresinin başına ' ekler; sayılara dokunmaz."""
+    if isinstance(value, str) and value.startswith(_CSV_FORMULA_PREFIXES):
+        return "'" + value
+    return value
+
+
 def _csv_decimal(value: Decimal) -> str:
     """Excel (Türkçe) için ondalık ayırıcı virgül, binlik ayırıcı yok: 10000.5 → 10000,50."""
     return f"{value:.2f}".replace(".", ",")
@@ -390,27 +402,26 @@ def export_license_report_csv(
     writer = csv.writer(buffer, delimiter=";", lineterminator="\r\n")
     writer.writerow(CSV_HEADERS)
     for row in rows:
-        writer.writerow(
-            [
-                row.request_id,
-                row.license_number or "",
-                row.work_isbn,
-                row.work_title,
-                row.authors,
-                row.licensee,
-                PERMISSION_LEVEL_TR[row.permission_level] if row.permission_level else "",
-                INTENDED_USE_TR[row.intended_use],
-                _csv_decimal(row.fee_amount),
-                row.currency,
-                REQUEST_STATUS_TR[row.status],
-                format_date_tr(row.starts_on),
-                format_date_tr(row.ends_on),
-                _csv_decimal(row.my_revenue_share),
-                _csv_decimal(row.platform_commission),
-                row.usage_report_count,
-                format_date_tr(row.created_at),
-            ]
-        )
+        cells = [
+            row.request_id,
+            row.license_number or "",
+            row.work_isbn,
+            row.work_title,
+            row.authors,
+            row.licensee,
+            PERMISSION_LEVEL_TR[row.permission_level] if row.permission_level else "",
+            INTENDED_USE_TR[row.intended_use],
+            _csv_decimal(row.fee_amount),
+            row.currency,
+            REQUEST_STATUS_TR[row.status],
+            format_date_tr(row.starts_on),
+            format_date_tr(row.ends_on),
+            _csv_decimal(row.my_revenue_share),
+            _csv_decimal(row.platform_commission),
+            row.usage_report_count,
+            format_date_tr(row.created_at),
+        ]
+        writer.writerow([_csv_safe(cell) for cell in cells])
 
     # UTF-8 BOM: Türkçe karakterlerin Microsoft Excel'de bozulmadan açılması için
     csv_bytes = ("\ufeff" + buffer.getvalue()).encode("utf-8")
