@@ -11,8 +11,11 @@ import re
 import subprocess
 import sys
 
-from fastapi.testclient import TestClient
-import pytest
+# Testlere özgü JWT anahtarı; uygulama ayarları okunmadan önce verilmelidir (kodda varsayılan yok).
+os.environ.setdefault("JWT_GIZLI_ANAHTAR", "yalnizca-testler-icin-jwt-anahtari-0123456789")
+
+from fastapi.testclient import TestClient  # noqa: E402
+import pytest  # noqa: E402
 from sqlalchemy import BigInteger, create_engine, event, text
 from sqlalchemy.dialects.postgresql import INET, JSONB
 from sqlalchemy.ext.compiler import compiles

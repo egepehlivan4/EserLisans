@@ -1,13 +1,37 @@
-# Geliştirme için PostgreSQL. Çalıştırma: docker compose up -d
+# EserLisans tam sistem: docker compose up -d --build
+# Önce: cp .env.example .env  ve gizli değerleri doldurun (README "Docker ile kurulum").
+#
+# db        PostgreSQL 18 (yalnızca 127.0.0.1:55432; dış ağa açık değil, NFR-GUV-7)
+# migrate   şema geçişleri (alembic upgrade head) + uygulama rolü; tek seferlik
+# backend   FastAPI (yalnızca iç ağda; Nginx üzerinden erişilir)
+# scheduler günlük görev, her gün 03:30 Europe/Istanbul (FR-4.8.3, TBD-5)
+# web       Nginx: ön yüz + /api ters vekil + HTTPS (80 -> 443)
+
+x-backend-env: &backend-env
+  DATABASE_URL: postgresql+psycopg://eserlisans_app:${APP_DB_PASSWORD:?APP_DB_PASSWORD .env içinde olmalı}@db:5432/eserlisans
+  MIGRATION_DATABASE_URL: postgresql+psycopg://eserlisans:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD .env içinde olmalı}@db:5432/eserlisans
+  JWT_GIZLI_ANAHTAR: ${JWT_GIZLI_ANAHTAR:?JWT_GIZLI_ANAHTAR .env içinde olmalı}
+  UYGULAMA_ADRESI: ${UYGULAMA_ADRESI:-https://localhost}
+  SMTP_SUNUCU: ${SMTP_SUNUCU:-}
+  SMTP_PORT: ${SMTP_PORT:-587}
+  SMTP_KULLANICI: ${SMTP_KULLANICI:-}
+  SMTP_SIFRE: ${SMTP_SIFRE:-}
+  EPOSTA_GONDEREN: ${EPOSTA_GONDEREN:-EserLisans <bildirim@eserlisans.local>}
+  DESTEK_ADRESI: ${DESTEK_ADRESI:-destek@eserlisans.local}
+  SEED_PASSWORD: ${SEED_PASSWORD:-}
+  SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-admin@eserlisans.example}
+  TZ: Europe/Istanbul
+
 services:
   db:
     image: postgres:18
+    restart: unless-stopped
     environment:
       POSTGRES_USER: eserlisans
-      POSTGRES_PASSWORD: eserlisans   # yalnızca yerel geliştirme için; sunucuda değiştirin
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD .env içinde olmalı}
       POSTGRES_DB: eserlisans
     ports:
-      - "55432:5432"   # bilgisayarda kurulu PostgreSQL ile çakışmasın diye 55432
+      - "127.0.0.1:55432:5432"   # yalnızca bu bilgisayardan (testler ve geliştirme için)
     volumes:
       - eserlisans_pg:/var/lib/postgresql
     healthcheck:
@@ -16,5 +40,53 @@ services:
       timeout: 3s
       retries: 10
 
+  migrate:
+    build: ./backend
+    command: ["sh", "-c", "alembic upgrade head && python -m scripts.apply_db_roles"]
+    environment:
+      <<: *backend-env
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    environment: *backend-env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/saglik', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  scheduler:
+    build: ./backend
+    restart: unless-stopped
+    environment: *backend-env
+    command: ["python", "-m", "scripts.daily_jobs", "--loop", "--at", "${GUNLUK_GOREV_SAATI:-03:30}"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  web:
+    build: ./frontend
+    restart: unless-stopped
+    environment:
+      SERVER_NAME: ${SERVER_NAME:-localhost}
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - eserlisans_certs:/etc/nginx/certs
+    depends_on:
+      backend:
+        condition: service_healthy
+
 volumes:
   eserlisans_pg:
+  eserlisans_certs:
