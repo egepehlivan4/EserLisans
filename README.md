@@ -14,37 +14,88 @@ Mühendisliği dönem projesi (Şube 1).
 
 ```
 backend/     FastAPI + SQLAlchemy + Alembic (Python 3.13)
-  app/       uygulama kodu (main.py, config.py, database.py)
-  alembic/   veritabanı şema geçişleri
-  tests/     pytest testleri
-frontend/    React + TypeScript + Vite (Node.js 22)
+  app/       uygulama kodu (routers/, models/, schemas/, services/, core/)
+  alembic/   veritabanı şema geçişleri (şema yalnızca migration ile değişir, NFR-KAL-9)
+  scripts/   seed.py (pilot verisi), daily_jobs.py (günlük görev), apply_db_roles.py
+  tests/     pytest testleri (izlenebilirlik matrisi, isterler Bölüm 4.14)
+frontend/    React + TypeScript + Vite (Node.js 22); Dockerfile + nginx.conf
+docs/        isterler.pdf (v1.2, tek doğru kaynak), EKSIKLER.md
 .github/     her pull request'te çalışan otomatik testler
 ```
 
-## Çalıştırma
+## Docker ile kurulum (önerilen)
+
+Docker Desktop yeterlidir. Tüm sistem tek komutla kalkar:
+
+```bash
+cp .env.example .env
+# .env içinde POSTGRES_PASSWORD, APP_DB_PASSWORD ve JWT_GIZLI_ANAHTAR'ı doldurun.
+# JWT anahtarı üretmek için: python3 -c "import secrets; print(secrets.token_urlsafe(48))"
+docker compose up -d --build
+```
+
+Ardından https://localhost açılır (http://localhost otomatik olarak HTTPS'e yönlenir). Yerel kurulum
+**öz imzalı sertifika** kullandığı için tarayıcı bir kez uyarı gösterir; "devam et" ile geçilir.
+
+| Servis | Görevi |
+|---|---|
+| `db` | PostgreSQL 18; yalnızca `127.0.0.1:55432`'den erişilir, dış ağa açık değildir |
+| `migrate` | Açılışta `alembic upgrade head` ve kısıtlı uygulama rolü (`eserlisans_app`) yetkileri; tek seferlik |
+| `backend` | FastAPI; yalnızca iç ağda, Nginx üzerinden `/api` ile erişilir (API belgeleri: https://localhost/docs) |
+| `scheduler` | Günlük görev, her gün 03:30 (Europe/Istanbul): süresi dolan lisanslar, 7 günlük ödeme zaman aşımı, 30 gün hatırlatması |
+| `web` | Nginx: ön yüz, HTTP→HTTPS, HSTS, `X-Content-Type-Options`, `X-Frame-Options` |
+
+- Pilot verisi: `docker compose exec backend python -m scripts.seed` (`.env` içinde `SEED_PASSWORD` gerekir).
+- Günlük görevi elle çalıştırmak: `docker compose exec backend python -m scripts.daily_jobs --once`
+- SMTP ayarlanmazsa e-postalar gönderilmez, `docker compose logs backend` içine yazılır.
+- Gizli değerler yalnızca `.env` dosyasındadır; `.env` git'e eklenmez.
+
+### Pilot sunucusu (A-7)
+
+Pilot sunucusunda alan adı **DuckDNS** ile alınır (`<ad>.duckdns.org`) ve sertifika **Let's Encrypt** ile
+üretilir. `.env` içinde `SERVER_NAME` ve `UYGULAMA_ADRESI=https://<ad>.duckdns.org` ayarlanır; certbot
+HTTP-01 doğrulaması için Nginx `/.well-known/acme-challenge/` yolunu `/var/www/certbot` klasöründen sunar.
+Üretilen `fullchain.pem` ve `privkey.pem`, `eserlisans_certs` birimine (`/etc/nginx/certs`) konunca öz
+imzalı sertifika yerine kullanılır (betik var olan sertifikayı ezmez). Sunucuda `db` için `ports` satırı
+kaldırılmalıdır.
+
+## Geliştirme ortamı (Docker'sız arka uç ve ön yüz)
 
 Python 3.13, Node.js 22 ve Docker gerekir.
 
 ```bash
-# 1) Veritabanı (PostgreSQL 18, localhost:55432)
-docker compose up -d
+# 1) Yalnızca veritabanı (localhost:55432)
+docker compose up -d db
 
 # 2) Arka uç: http://localhost:8000/docs
 cd backend
 python3 -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-cp .env.example .env
+cp .env.example .env        # JWT_GIZLI_ANAHTAR'ı doldurun (zorunlu, en az 32 karakter)
+alembic upgrade head
 uvicorn app.main:app --reload
 
-# 3) Ön yüz: http://localhost:5173  (ayrı bir terminalde)
+# 3) Ön yüz: http://localhost:5173  (ayrı bir terminalde; /api istekleri 8000'e yönlenir)
 cd frontend
 npm install
 npm run dev
 ```
 
-Ön yüz açıldığında "Arka uç bağlantısı: çalışıyor" yazıyorsa iskelet hazırdır.
+## Testler
 
-Testler: `cd backend && python -m pytest -q` ve `cd frontend && npm run build`
+```bash
+cd backend && python -m pytest -q --cov=app          # varsayılan: bellek içi SQLite
+cd frontend && npm run build                         # tip kontrolü ve derleme
+```
+
+PostgreSQL'e özgü davranışlar (tetikleyiciler, satır kilidi, kısmi benzersiz indeksler) için testleri
+gerçek veritabanında çalıştırın; test oturumu başında `alembic upgrade head` uygulanır:
+
+```bash
+docker compose exec db psql -U eserlisans -c "CREATE DATABASE eserlisans_test"   # bir kez
+TEST_DATABASE_URL=postgresql+psycopg://eserlisans:<POSTGRES_PASSWORD>@localhost:55432/eserlisans_test \
+  python -m pytest -q
+```
 
 ## Çalışma düzeni
 

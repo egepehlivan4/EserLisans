@@ -2,6 +2,7 @@
 from decimal import Decimal
 from functools import lru_cache
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -12,7 +13,9 @@ class Ayarlar(BaseSettings):
     migration_database_url: str | None = None
     seed_password: str = ""
     seed_admin_email: str = "admin@eserlisans.example"
-    jwt_gizli_anahtar: str = "gelistirme-ortami-icin-varsayilan-anahtar-degistirin"
+    # NFR-GUV-2: gizli anahtar kodda değil, .env / ortam değişkeninde durur (JWT_GIZLI_ANAHTAR).
+    # Üretmek için: python -c "import secrets; print(secrets.token_urlsafe(48))"
+    jwt_gizli_anahtar: str = Field(min_length=32)
     jwt_algoritma: str = "HS256"
     jwt_sure_dakika: int = 60
     # Platformun her lisans bedelinden aldığı komisyon (0.15 = %15)
