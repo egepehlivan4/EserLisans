@@ -1,6 +1,82 @@
-# EserLisans — Sürüm 1.0 Eksikler Raporu (Aşama 1)
+# EserLisans — Sürüm 1.0 Eksikler Raporu
 
-Tarih: 19.12.2026 · Kaynak: `docs/isterler.pdf` (İsterler Raporu v1.2) · Durum: yalnızca inceleme, kod değiştirilmedi.
+Tarih: 19.12.2026 · Kaynak: `docs/isterler.pdf` (İsterler Raporu v1.2) · Dal: `phase2-v12-uyum`
+
+Bu belgenin **0. bölümü Aşama 2 (düzeltme) sonucudur** ve teslimde "bilinen eksikler" olarak sunulur.
+1–10. bölümler Aşama 1'deki inceleme anının fotoğrafıdır (düzeltmelerden önce); güncel durum için 0. bölüme bakın.
+
+---
+
+## 0. Aşama 2 sonucu ve bilinen eksikler (19.12.2026)
+
+### 0.1 Ölçülen sonuçlar
+
+| Komut | Aşama 1 | Aşama 2 sonu |
+|---|---|---|
+| `pytest --cov=app` (SQLite, CI ile aynı) | 70 passed, %89 | **112 passed, 6 skipped** (yalnızca PostgreSQL testleri), **%92** |
+| `TEST_DATABASE_URL=… pytest --cov=app` (PostgreSQL 18, `alembic upgrade head` ile) | çalıştırılmadı | **118 passed**, **%92** |
+| `npm run build` | başarılı | başarılı |
+| `docker compose up -d --build` | yalnızca veritabanı | **5 servis ayakta** (db, migrate, backend, scheduler, web) |
+
+PostgreSQL'de ayrıca doğrulananlar (testlerle, `postgres_only` işaretli):
+- **Satır kilidi (FR-4.6.10):** `_load_request(lock=True)` tutarken ikinci bağlantı `FOR UPDATE` alamıyor (`lock_timeout` hatası); kilit bırakılınca alabiliyor.
+- **audit_log değiştirilemezliği (FR-4.10.4):** ham SQL `UPDATE`, `DELETE`, `TRUNCATE` tetikleyici mesajıyla ("audit_log table is append-only") reddediliyor; satır sayısı değişmiyor. Compose'da uygulama `eserlisans_app` rolüyle bağlanıyor ve `UPDATE audit_log` için "permission denied" alıyor (elle denendi).
+- **Kısmi benzersiz indeksler:** talep başına ikinci başarılı ödeme (`uq_payments_one_succeeded_per_request`), eser başına ikinci onaylı koşul (`uq_license_terms_one_approved_per_work`) ve alıcı+eser başına ikinci açık talep (`uq_license_requests_one_open_per_licensee_work`, yeni) `IntegrityError` veriyor.
+- Yeni migration'lar (`a1c3e5f70001`–`a1c3e5f70004`) PostgreSQL'de `downgrade` ve tekrar `upgrade` ile denendi.
+
+Compose üzerinden elle denenenler: `http://localhost` → 301 → `https://localhost`; HSTS, `X-Content-Type-Options`, `X-Frame-Options` başlıkları; `/api/saglik` 200; kayıt 201, giriş 200; 10 hatalı giriş sonrası 429 (istemcinin gönderdiği `X-Forwarded-For` dikkate alınmıyor); günlük görev konteynerde `--once` ile çalıştı, `--loop` bir sonraki 03:30'u bekliyor.
+
+### 0.2 Yapılanlar (her biri ayrı commit)
+
+| Commit | Madde | İsterler |
+|---|---|---|
+| `0489c5d` | H1 Yayınevi onayı kaldırıldı (migration ile kolonlar silindi); hesap listesi, gerekçeli askıya alma/yeniden açma, e-posta, audit, A3 mesajı; Yönetici paneli yeniden | 4.1.6, 4.1.12, 4.1.14, 4.1.15, BR-10 |
+| `e731674` | H2 Giriş hız sınırı: 5 dk içinde 10 hatalı deneme → 5 dk engel (IP + e-posta) | 4.1.13 |
+| `329ca33` | H3 Davet kodu hesap açılmadan doğrulanır; A2 mesajı; başka e-posta reddi; kabul audit'i; kayıt ekranında yayınevi/eser ve kilitli e-posta | 4.1.8, 4.1.9 |
+| `a910bb3` | H4 Yazar ID + e-posta birlikte → 422; yazar olmayan hesabın e-postası → 422; hata olursa oturum geri alınır | 4.2.6, 4.2.8, 4.13.3 |
+| `221947a` | H5 Bedel 0–9.999.999.999,99 ve iki ondalık; oran iki ondalık; sınır değer testleri | 4.3.2, 4.3.4, 4.3.5 |
+| `172a736` | H6 Revizyon açıklaması 5–1000; önerilen pay (tam sayı) ve bedel (migration); yayınevine %15 sonrası tutar; form önerilen değerlerle dolar | 4.4.3–4.4.5, DB-5 |
+| `625a950` | H7 Başlık sırası, 50/200 sınırı; askıdaki yayınevinin eserleri gizli; alıcıya pay/e-posta/revizyon gizli; yönetici eser göremez; görünmeyen eser 404 | 4.5.1, 4.5.4, 4.5.6, 4.5.7, BR-1 |
+| `29ceedd` | H8 Açık/aktif talep varken yeni talep 409 + kısmi benzersiz indeks | 4.6.3, BR-3 |
+| `9993c21` | H9a Yuvarlama farkı yayınevine (Soru 1); B7: 22 tek + 6 çok yazarlı senaryo | 4.7.8, BR-7 |
+| `33038f5` | H9b Gelir payı yöneticiye kapalı, satırlarda eser ve bedel; "Bu talep ödeme beklemiyor.", "Ödeme alınamadı."; sözleşmede hak/izin/süre/bedel | 4.7.1, 4.7.4, 4.7.10, 4.7.12 |
+| `4639fc9` | H10 "Eserimi kullanıma kapat" için onay penceresi | UI-4, NFR-EMN-4 |
+| `e1e41a6` | M1 Günlük görev: lisans bitişi, 7 gün ödeme zaman aşımı, tekrarsız 30 gün hatırlatması; tetikleyici migration'ı | 4.8.3, BR-8, BR-12 |
+| `019951d` | M2 Yönetici talep, kullanım raporu, lisans raporu/CSV göremez; görünmeyen talep 404; audit'te bedel/pay yöneticiye "[gizli]"; rapor sırası ve talep listesinde rapor sayısı | 4.8.1, 4.8.4, 4.9.3, 4.9.4, 4.10.5, 4.11.4 |
+| `36cbb83` | M7 Dockerfile'lar, Nginx (80→443, HSTS, başlıklar, öz imzalı sertifika), tam Compose (migrate, scheduler, restart), JWT anahtarı zorunlu ve `.env`'de, README | NFR-KAL-6/11, NFR-GUV-2/4/7 |
+| `e17c391` | PostgreSQL'e özgü testler (satır kilidi, audit tetikleyicisi, kısmi benzersizler) | 4.6.10, 4.10.4, 4.7.11, 4.3.9 |
+
+### 0.3 Bilinen eksikler (yapılmadı)
+
+Neden: süre. Kullanıcının belirlediği sıra (önce Yüksek, sonra M1, M2, M7) tamamlandı; aşağıdakiler sırada sonra geliyordu.
+
+| # | Eksik | İsterler | Etki |
+|---|---|---|---|
+| M6 | Ön yüz: token `localStorage`'da (rapor `sessionStorage` diyor); 401'de girişe yönlendirme yok; "Sunucuya ulaşılamadı…" mesajı yok; Pydantic 422 mesajları İngilizce; sol rol menüsü yok (üst başlık + sekmeler) | 4.1.16, 4.1.17, 4.13.1, 4.13.2, UI-1, UI-3 | Orta — işlev çalışıyor, sunum/oturum davranışı rapordan farklı |
+| M5 | E-postalar Tablo 35'e tam uymuyor: yeni eklenenler (askıya alma, revizyon, günlük görev, hoş geldin) Türkçe ve bağlantılı; eser kaydı, lisans talebi kararları gibi eski e-postalarda bağlantı yok, bazı konular sade değil | 4.12.1 | Düşük–Orta |
+| L1 | CSV: yazar, lisans alıcısı, izin seviyesi sütunları yok; başlıklar İngilizce; `,` ayırıcı ve `.` ondalık; dosya adı rapordaki gibi değil (yöneticiye kapatma M2'de yapıldı) | 4.11.2, 4.11.3 | Düşük |
+| M3 | Kullanım raporu mesaj metinleri rapordakiyle birebir değil (sıra ve yönetici kısıtı M2'de yapıldı) | 4.9.1 | Düşük |
+| M4 | İşlem geçmişi olay listesi bütünüyle Tablo 32'ye göre denetlenmedi (askıya alma, yeniden açma, davet kabulü, ödeme zaman aşımı eklendi) | 4.10.1 | Düşük |
+| — | Talepte her yazarın kararı adıyla ön yüzde gösterilmiyor (veri API'de var) | 4.8.2 | Düşük |
+| — | Yazarın onay listesi yalnızca bekleyenlere süzülmüyor | 4.4.1 | Düşük |
+| — | Başlık araması Python'da yapılıyor; pg_trgm dizini kullanılmıyor. Pilot verisinde sorun yok, büyük katalogda NFR-PER-3 riski | 4.5.2, DB-7 | Düşük (pilot) |
+| — | UI-9 / UI-10 ve NFR-PER-1 (Lighthouse) ölçülmedi; pilot sunucusunda ölçülmeli | UI-9, UI-10, NFR-PER-1 | Ölçüm yok |
+
+### 0.4 Varsayımlar ve sınırlamalar (bilinçli kararlar)
+
+- **Askıdaki yayınevi (H7, BR-1):** Raporda "yayınevi askıda" kurum düzeyinde tanımlı, ama askıya alma hesap düzeyinde. Varsayım: kurumun **aktif Yayınevi Yetkilisi kalmadıysa** yayınevi askıda sayılır; eserleri aramada görünmez, talep alınamaz. Kurumda birden çok yetkili varsa biri askıdayken eserler görünmeye devam eder.
+- **Yuvarlama (Soru 1 cevabı):** Her yazar payı ayrı yuvarlanır, yayınevi kalanı alır. Çok küçük bedellerde (örn. 0,04 TL) yarım kuruş yukarı yuvarlama yazar toplamını havuzun üstüne çıkarabildiği için fazlalık son yazardan düşülür (test: B7 çok yazarlı 6. senaryo).
+- **Giriş hız sınırı bellekte:** Sayaçlar süreç belleğinde; bu yüzden arka uç **tek uvicorn süreciyle** çalışıyor (iki worker'da sınır ikiye bölünüyordu — Compose testinde bulundu ve düzeltildi). Arka uç yeniden başlarsa sayaçlar sıfırlanır. Ölçeklemek için paylaşılan bir sayaç (veritabanı/Redis) gerekir.
+- **Gerçek IP:** `get_client_ip` `X-Forwarded-For`'un ilk değerini kullanıyor. Compose'da Nginx bu başlığı istemci değeriyle **ezdiği** için güvenli; arka uç doğrudan (Nginx'siz) açılırsa başlık sahtelenebilir.
+- **`/api/licenses/expire-overdue`:** Yönetici için elle tetikleme ucu duruyor (yalnızca sayı döndürüyor, iş verisi göstermiyor). Asıl iş `scheduler` servisinde. BR-10'a sıkı yorumla kaldırılabilir.
+- **Yerel veritabanı şifresi:** `config.py`'deki `DATABASE_URL` varsayılanı yalnızca yerel geliştirme adresi (Compose'da `.env`'den gelir). JWT anahtarının kodda varsayılanı kaldırıldı.
+- **Sertifika:** Yerelde öz imzalı; pilotta DuckDNS + Let's Encrypt (A-7, README).
+
+### 0.5 İnceleme durumu
+
+Bu dalda bağımsız kod incelemesi (BHR / Codex) henüz çalıştırılmadı; dal gönderilmedi (push yok). Gönderimden önce inceleme yapılmalı.
+
+---
 
 **Özet:** Kod 27.11.2026'da raporun **v1.0** sürümüne göre yazılmış; v1.1/v1.2'de gelen değişiklikler (yayınevi onayının kaldırılması, hesap askıya alma, 10 deneme/5 dk hız sınırı, 7 günlük ödeme süresi, yeni CSV sütunları, Sistem Yöneticisi gizliliği — BR-10) koda işlenmemiş. Testler yeşil, kapsam hedefin üstünde; ama birçok "Yüksek" öncelikli ister rapora uymuyor ve `docker compose up` sistemi ayağa kaldırmıyor (yalnızca veritabanı var).
 
@@ -304,7 +380,10 @@ Sistem Yöneticisi paneli v1.0'a göre (yayınevi onayı + platform geliri) kuru
 
 ---
 
-## 9. Soru (karar sizde — tahmin edilmedi)
+## 9. Soru (Aşama 1'de soruldu; cevaplar 19.12.2026'da alındı ve uygulandı)
+
+Cevaplar: (1) fark yayınevine — `9993c21`; (2) Compose servisi, 03:30 — `e1e41a6`, `36cbb83`; (3) testler v1.2'ye göre yeniden yazıldı, dosya adları korundu; (4) yerelde öz imzalı, pilotta DuckDNS + Let's Encrypt — `36cbb83`; (5) Alembic ile kaldırıldı — `0489c5d`.
+
 
 1. **FR-4.7.8 / BR-7:** Çok yazarlı eserde yazarlar arası kuruş farkı şu an **son yazara** yazılıyor. BR-7 "yuvarlama farkı yayınevi payına yansır" diyor. Her yazar payı ayrı yuvarlanıp farkı yayınevine mi verelim, yoksa yazar havuzu sabit kalıp fark yazarlar arasında mı kalsın?
 2. **FR-4.8.3 zamanlayıcı:** Yeni bağımlılık eklemeden, Compose'da her gün 03:30'da (TBD-5 varsayılanı) bir CLI betiğini çalıştıran küçük bir servis olarak kurulması uygun mu?
