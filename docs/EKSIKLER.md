@@ -82,8 +82,8 @@ Neden: süre. Kullanıcının belirlediği sıra (Yüksek → M1, M2, M7 → M6 
 Test sayısındaki artışın 275'i gelir paylaşımı değişmez testinin parametreli durumlarıdır (`test_revenue_split_invariants`).
 
 İki bağımsız inceleme çalıştırıldı (raporlar `docs/reviews/`):
-- **Codex** (`codex exec -s read-only`): r1 REVISE (1 HIGH) → r2 PASS → r3 (yeni commit sonrası) REVISE (1 HIGH) → r4 sonucu aşağıda.
-- **Brutally Honest Review** (ayrı bağlamdaki alt ajan): r1 REVISE (1 Kritik, 2 Yüksek) → r2 REVISE (1 yeni Kritik) → r3 sonucu aşağıda.
+- **Codex** (`codex exec -s read-only`): r1 REVISE (1 HIGH) → r2 PASS → r3 (yeni commit sonrası) REVISE (1 HIGH) → **r4 PASS** (HEAD `b86c11c`, kodda son değişiklik).
+- **Brutally Honest Review** (ayrı bağlamdaki alt ajan): r1 REVISE (1 Kritik, 2 Yüksek) → r2 REVISE (1 yeni Kritik) → **r3 PASS** (`3d793ac` üzerinde; sonrasında gelen `b86c11c` bu turun kapsamında değil, onu Codex r4 inceledi).
 
 Düzeltilen Kritik/Yüksek bulgular:
 1. **Negatif yazar payı (Kritik, r1):** çok küçük bedelde (0,06 TL, 6 yazar) yuvarlama fazlası son yazarı −0,02'ye düşürüyordu; kart çekildikten sonra DB CHECK hatası. Fazlalık artık kuruş kuruş en büyük paydan düşülüyor.
@@ -108,6 +108,11 @@ Kullanıcı kuralı gereği yalnızca Kritik/Yüksek bulgular düzeltildi; aşa�
 | R8 | Codex r1 | `scripts/db_roles.sql` | Rol, depodaki varsayılan parolayla oluşturuluyor; ardından gelen parola değişimi başarısız olursa bilinen parola kalır. | Rolü parolasız oluşturup parolayı ortamdan aynı işlemde vermek. |
 | R9 | BHR r2 | `licensing.py` ücretsiz lisans denetim kaydı | `free_license: true` anahtarı gizlenmiyor (yönetici bedelin 0 olduğunu görür); serbest metin `comment`/`reason` alanlarında tutar yazılmışsa o da görünür. | `free_license`'ı gizli anahtarlara eklemek. |
 | R10 | BHR r2 | `works.py` davet | Süresi dolan davetler r3 düzeltmesiyle "expired" yapılıyor; ancak süresi dolmamış bir daveti yayınevinin iptal edebileceği bir uç yok (14 gün beklemek gerekir). | Davet iptal ucu. |
+| R12 | BHR r3 | `PublisherPanel.tsx` davet düğmesi | Yeni eserde paylar zaten %100 olduğundan "Yazar Davet Et" çoğu zaman 422 alır; düğme yalnızca boşta pay varken gösterilmeli. | Yanıtta boş payı döndürüp düğmeyi buna göre göstermek. |
+| R13 | BHR r3 | `licensing.py` ödeme | Pay dağılımı geçersizken kartın çekilmediğini kanıtlayan ayrı bir regresyon testi yok (kod sırası doğru). | Ödeme adaptörünü izleyen bir test. |
+| R14 | BHR r3 | `works.py` davet ucu | Kayıtlı bir hesabın e-postasına davet engellenmiyor (FR-4.2.8/4.2.9 yalnızca eser kaydında); bu davet kabul edilemez ve 14 gün dolana kadar onayı bekletir. | Kayıtlı e-postada yazar ise doğrudan bağlamak, değilse 422. |
+| R15 | BHR r3, Codex r4 | `works.py` / `auth.py` | Davet bitiş sınırı iki yerde farklı (`<=` / `<`; mikro saniyelik pencere); `_aware` ile `auth._as_utc` aynı işi yapıyor. | Ortak yardımcı fonksiyon. |
+| R16 | BHR r3 | `AuthorPanel.tsx` | Revizyon formu başka esere geçerken önerilen pay/bedel alanları sıfırlanmıyor. | Form açılış/vazgeç'te alanları sıfırlamak. |
 | R11 | BHR r2 | `frontend/src/components/AuditLogSection.tsx` | Yalnızca yeni değer gösteriliyor (eski değer yok); iç içe değerler "[object Object]"; "organization" filtresi hiçbir kayda karşılık gelmiyor. | Eski → yeni gösterimi, `JSON.stringify`. |
 
 ---
