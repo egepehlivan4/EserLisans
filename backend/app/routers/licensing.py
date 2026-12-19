@@ -1,5 +1,6 @@
 """Lisans talebi, çift onay, sözleşme kabulü, ödeme, gelir paylaşımı ve süre dolumu (Sprint 4)."""
 import calendar
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import secrets
@@ -10,8 +11,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import get_current_user, require_roles
+from app.config import ayarlar
 from app.core.audit import get_client_ip, record_audit
 from app.core.email import send_transactional_email
+from app.core.turkce import ISTANBUL, format_date_tr
 from app.database import get_db
 from app.models.catalog import LicenseTerms, Work, WorkAuthor
 from app.models.enums import (
@@ -55,7 +58,8 @@ ALLOWED_STATUS_TRANSITIONS: dict[RequestStatus, set[RequestStatus]] = {
     RequestStatus.REQUESTED: {RequestStatus.AWAITING_APPROVAL, RequestStatus.REJECTED},
     RequestStatus.AWAITING_APPROVAL: {RequestStatus.APPROVED, RequestStatus.REJECTED},
     RequestStatus.APPROVED: {RequestStatus.AWAITING_PAYMENT, RequestStatus.ACTIVE},
-    RequestStatus.AWAITING_PAYMENT: {RequestStatus.ACTIVE},
+    # FR-4.8.3, BR-12: 7 gün içinde ödenmeyen talep zamanlanmış görevle "Süresi Doldu" olur
+    RequestStatus.AWAITING_PAYMENT: {RequestStatus.ACTIVE, RequestStatus.EXPIRED},
     RequestStatus.ACTIVE: {RequestStatus.EXPIRED},
     RequestStatus.EXPIRED: set(),
     RequestStatus.REJECTED: set(),
@@ -497,6 +501,7 @@ def accept_license_contract(
         }
     else:
         transition_request_status(license_req, RequestStatus.AWAITING_PAYMENT)
+        license_req.contract_accepted_at = datetime.now(timezone.utc)
         audit_new = {
             "status": license_req.status.value,
             "fee_amount": str(fee),
@@ -778,39 +783,57 @@ def _serialize_revenue_share(share: RevenueShare) -> RevenueShareResponse:
     return item
 
 
+PAYMENT_TIMEOUT_DAYS = 7  # BR-12
+
+
+@dataclass(frozen=True)
+class DailyJobResult:
+    expired_count: int
+    reminded_count: int
+    payment_timeout_count: int
+
+
 def process_license_expirations(
     db: Session,
     *,
     as_of_date: date | None = None,
+    now: datetime | None = None,
     reminder_days: int = 30,
     actor_user_id: int | None = None,
     ip_address: str | None = None,
-) -> tuple[int, int]:
-    """Süresi dolan aktif lisansları 'expired' yapar ve bitişi yaklaşanlara hatırlatma yollar (BFR-19)."""
-    today = as_of_date or date.today()
+) -> DailyJobResult:
+    """Günlük görev (FR-4.8.3):
+    1. Bitiş tarihi geçmiş aktif lisansları "Süresi Doldu" yapar ve alıcıya bildirir.
+    2. Sözleşme kabulünden 7 gün geçmiş "Ödeme Bekleniyor" talepleri "Süresi Doldu" yapar (BR-12).
+    3. Bitişine 30 gün kalan aktif lisanslar için alıcıya bir kez hatırlatma gönderir.
+    Tek veritabanı işleminde yazar; e-postalar commit sonrasında gönderilir.
+    """
+    now = now or datetime.now(timezone.utc)
+    today = as_of_date or now.astimezone(ISTANBUL).date()
     reminder_cutoff = today + timedelta(days=reminder_days)
+    payment_deadline = now - timedelta(days=PAYMENT_TIMEOUT_DAYS)
+    app_url = ayarlar().uygulama_adresi
 
-    active_requests = list(
-        db.scalars(
-            select(LicenseRequest)
-            .where(LicenseRequest.status == RequestStatus.ACTIVE)
-            .options(
-                selectinload(LicenseRequest.license),
-                selectinload(LicenseRequest.licensee_user),
-                selectinload(LicenseRequest.work),
-            )
-            .execution_options(populate_existing=True)
-        ).all()
-    )
-
-    expired_count = 0
-    reminded_count = 0
+    expired_count = reminded_count = timeout_count = 0
     emails_to_send: list[tuple[str, str, str]] = []
 
+    active_requests = db.scalars(
+        select(LicenseRequest)
+        .where(LicenseRequest.status == RequestStatus.ACTIVE)
+        .options(
+            selectinload(LicenseRequest.license),
+            selectinload(LicenseRequest.licensee_user),
+            selectinload(LicenseRequest.work),
+        )
+        .with_for_update(of=LicenseRequest)
+        .execution_options(populate_existing=True)
+    ).all()
+
     for req in active_requests:
-        if req.license is None:
+        lic = req.license
+        if lic is None:
             continue
-        if req.license.ends_on < today:
+        if lic.ends_on < today:
             transition_request_status(req, RequestStatus.EXPIRED)
             record_audit(
                 db,
@@ -819,34 +842,74 @@ def process_license_expirations(
                 entity_type="license_request",
                 entity_id=req.id,
                 old_value={"status": RequestStatus.ACTIVE.value},
-                new_value={"status": RequestStatus.EXPIRED.value, "ends_on": str(req.license.ends_on)},
+                new_value={"status": RequestStatus.EXPIRED.value, "ends_on": str(lic.ends_on)},
                 ip_address=ip_address,
             )
             expired_count += 1
             emails_to_send.append(
                 (
                     req.licensee_user.email,
-                    f"Lisans süresi doldu: {req.license.license_number}",
-                    f"'{req.work.title}' eseri için lisansınızın süresi {req.license.ends_on} tarihinde dolmuştur.",
+                    f"Lisans süresi doldu: {req.work.title}",
+                    f"'{req.work.title}' eseri için {lic.license_number} numaralı lisansınızın süresi "
+                    f"{format_date_tr(lic.ends_on)} tarihinde dolmuştur. Lisanslar otomatik yenilenmez; "
+                    f"kullanıma devam etmek için yeni talep açabilirsiniz.\nTaleplerim: {app_url}/buyer",
                 )
             )
-        elif today <= req.license.ends_on <= reminder_cutoff:
+        elif lic.ends_on <= reminder_cutoff and lic.expiry_reminder_sent_at is None:
+            lic.expiry_reminder_sent_at = now
             reminded_count += 1
             emails_to_send.append(
                 (
                     req.licensee_user.email,
-                    f"Lisans bitiş hatırlatması: {req.license.license_number}",
-                    f"'{req.work.title}' eseri için lisansınız {req.license.ends_on} tarihinde sona erecektir.",
+                    f"Lisans bitiş hatırlatması: {req.work.title}",
+                    f"'{req.work.title}' eseri için {lic.license_number} numaralı lisansınız "
+                    f"{format_date_tr(lic.ends_on)} tarihinde sona erecektir.\nTaleplerim: {app_url}/buyer",
                 )
             )
 
-    if expired_count > 0:
-        db.commit()
+    overdue_payments = db.scalars(
+        select(LicenseRequest)
+        .where(
+            LicenseRequest.status == RequestStatus.AWAITING_PAYMENT,
+            LicenseRequest.contract_accepted_at.is_not(None),
+            LicenseRequest.contract_accepted_at < payment_deadline,
+        )
+        .options(selectinload(LicenseRequest.licensee_user), selectinload(LicenseRequest.work))
+        .with_for_update(of=LicenseRequest)
+        .execution_options(populate_existing=True)
+    ).all()
+
+    for req in overdue_payments:
+        transition_request_status(req, RequestStatus.EXPIRED)
+        record_audit(
+            db,
+            actor_user_id=actor_user_id,
+            action="license_request.payment_timeout",
+            entity_type="license_request",
+            entity_id=req.id,
+            old_value={"status": RequestStatus.AWAITING_PAYMENT.value},
+            new_value={"status": RequestStatus.EXPIRED.value, "reason": "7 gün içinde ödeme yapılmadı"},
+            ip_address=ip_address,
+        )
+        timeout_count += 1
+        emails_to_send.append(
+            (
+                req.licensee_user.email,
+                f"Ödeme süresi doldu: {req.work.title}",
+                f"'{req.work.title}' eseri için lisans talebinizin ödemesi sözleşme kabulünden itibaren "
+                f"{PAYMENT_TIMEOUT_DAYS} gün içinde yapılmadığından talep kapatıldı. "
+                f"Yeniden lisans almak için yeni talep açabilirsiniz.\nTaleplerim: {app_url}/buyer",
+            )
+        )
+
+    db.commit()
 
     for to_email, subject, body in emails_to_send:
         send_transactional_email(to_email=to_email, subject=subject, body=body)
 
-    return expired_count, reminded_count
+    return DailyJobResult(
+        expired_count=expired_count, reminded_count=reminded_count, payment_timeout_count=timeout_count
+    )
 
 
 @router.post(
@@ -860,10 +923,14 @@ def trigger_license_expirations(
     admin_user: User = Depends(require_roles(UserRole.ADMIN)),
     db: Session = Depends(get_db),
 ) -> ExpireLicensesResponse:
-    expired_count, reminded_count = process_license_expirations(
+    result = process_license_expirations(
         db,
         as_of_date=as_of,
         actor_user_id=admin_user.id,
         ip_address=get_client_ip(request),
     )
-    return ExpireLicensesResponse(expired_count=expired_count, reminded_count=reminded_count)
+    return ExpireLicensesResponse(
+        expired_count=result.expired_count,
+        reminded_count=result.reminded_count,
+        payment_timeout_count=result.payment_timeout_count,
+    )

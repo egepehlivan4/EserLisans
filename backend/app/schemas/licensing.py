@@ -157,3 +157,4 @@ class RevenueSummaryResponse(BaseModel):
 class ExpireLicensesResponse(BaseModel):
     expired_count: int
     reminded_count: int
+    payment_timeout_count: int = 0
