@@ -623,3 +623,85 @@ button:disabled {
 .contract-terms dd {
   margin: 0;
 }
+
+/* --- UI-1: rol menüsü (sol), 768 px altında sayfanın üstünde --- */
+.app-shell {
+  display: flex;
+  min-height: 100vh;
+}
+.side-nav {
+  width: 250px;
+  flex-shrink: 0;
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+  padding: 1.25rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  overflow-y: auto;
+}
+.side-user {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.3rem;
+  font-size: 0.9rem;
+  padding-bottom: 1rem;
+  border-bottom: 1px solid var(--border);
+}
+.side-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+.side-link {
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-muted);
+  padding: 0.55rem 0.75rem;
+  border-radius: var(--radius-sm);
+  font-weight: 600;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+.side-link:hover {
+  background: var(--surface-soft);
+  color: var(--text);
+}
+.side-link.active {
+  background: var(--primary-soft);
+  color: var(--indigo-text);
+  border-color: var(--indigo-border);
+}
+.side-logout {
+  margin-top: auto;
+}
+.app-shell .dashboard-main {
+  flex: 1;
+  min-width: 0;
+}
+
+@media (max-width: 767px) {
+  .app-shell {
+    flex-direction: column;
+  }
+  .side-nav {
+    width: 100%;
+    height: auto;
+    position: static;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+  .side-menu {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+  .side-logout {
+    margin-top: 0;
+    align-self: flex-start;
+  }
+}
