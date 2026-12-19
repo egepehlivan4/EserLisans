@@ -4,12 +4,14 @@
     {"detail": "<ilk hata, ön yüzde tek satır>", "errors": [{"field": "fee_amount",
       "label": "Lisans bedeli", "message": "Lisans bedeli en fazla 2 ondalık basamak içerebilir."}]}
 """
+from http import HTTPStatus
 from typing import Any
 
 from fastapi import Request, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 FIELD_LABELS: dict[str, str] = {
     "email": "E-posta",
@@ -135,4 +137,34 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     return JSONResponse(
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         content=jsonable_encoder({"detail": summary, "errors": errors}),
+    )
+
+
+# Çerçevenin kendi ürettiği İngilizce varsayılan metinler ("Not Found", "Method Not Allowed" …)
+# kullanıcıya gitmesin (UI-3). Uygulamanın kendi Türkçe mesajlarına dokunulmaz.
+DEFAULT_HTTP_MESSAGES_TR: dict[int, str] = {
+    401: "Bu işlem için giriş yapmanız gerekir.",
+    403: "Bu işlem için yetkiniz bulunmamaktadır.",
+    404: "İstenen kayıt veya sayfa bulunamadı.",
+    405: "Bu işlem bu adreste desteklenmiyor.",
+    429: "Çok fazla istek gönderildi. Lütfen biraz sonra yeniden deneyin.",
+}
+GENERIC_HTTP_MESSAGE_TR = "İstek işlenemedi. Lütfen yeniden deneyin."
+
+
+def _is_framework_default(status_code: int, detail: Any) -> bool:
+    try:
+        return detail == HTTPStatus(status_code).phrase
+    except ValueError:
+        return False
+
+
+async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+    detail = exc.detail
+    if _is_framework_default(exc.status_code, detail):
+        detail = DEFAULT_HTTP_MESSAGES_TR.get(exc.status_code, GENERIC_HTTP_MESSAGE_TR)
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=jsonable_encoder({"detail": detail}),
+        headers=getattr(exc, "headers", None),
     )

@@ -13,8 +13,8 @@ Bu belgenin **0. bölümü Aşama 2 (düzeltme) sonucudur** ve teslimde "bilinen
 
 | Komut | Aşama 1 | Aşama 2 sonu |
 |---|---|---|
-| `pytest --cov=app` (SQLite, CI ile aynı) | 70 passed, %89 | **394 passed, 6 skipped** (yalnızca PostgreSQL testleri), **%92** |
-| `TEST_DATABASE_URL=… pytest --cov=app` (PostgreSQL 18, `alembic upgrade head` ile) | çalıştırılmadı | **400 passed**, **%92** |
+| `pytest --cov=app` (SQLite, CI ile aynı) | 70 passed, %89 | **489 passed, 6 skipped** (yalnızca PostgreSQL testleri), **%92** |
+| `TEST_DATABASE_URL=… pytest --cov=app` (PostgreSQL 18, `alembic upgrade head` ile) | çalıştırılmadı | **495 passed**, **%92** |
 | `npm run build` | başarılı | başarılı |
 | `docker compose up -d --build` | yalnızca veritabanı | **5 servis ayakta** (db, migrate, backend, scheduler, web) |
 
@@ -59,7 +59,7 @@ Neden: süre. Kullanıcının belirlediği sıra (Yüksek → M1, M2, M7 → M6 
 
 | # | Eksik | İsterler | Etki |
 |---|---|---|---|
-| — | Doğrulama mesajları formun üstündeki hata kutusunda alan adıyla listeleniyor; her alanın altında ayrı gösterilmiyor (UI-3 iki yolu da kabul ediyor). Arka ucun bazı 409 mesajlarında İngilizce durum adı geçiyor (ör. "mevcut durum: awaiting_payment") | UI-3 | Düşük |
+| — | Doğrulama mesajları formun üstündeki hata kutusunda alan adıyla listeleniyor; her alanın altında ayrı gösterilmiyor (UI-3 iki yolu da kabul ediyor). (Hata mesajlarındaki İngilizce durum adları ve teknik kodlar düzeltildi; ayrıntı 0.5.) | UI-3 | Düşük |
 | M3 | Kullanım raporu mesaj metinleri rapordakiyle birebir değil (sıra ve yönetici kısıtı yapıldı) | 4.9.1 | Düşük |
 | M4 | İşlem geçmişi olay listesi bütünüyle Tablo 32'ye göre denetlenmedi (askıya alma, yeniden açma, davet kabulü, ödeme zaman aşımı eklendi) | 4.10.1 | Düşük |
 | — | Talepte her yazarın kararı adıyla ön yüzde gösterilmiyor (veri API'de var) | 4.8.2 | Düşük |
@@ -91,6 +91,9 @@ Düzeltilen Kritik/Yüksek bulgular:
 3. **Yöneticinin toplu süre bitirmesi (Yüksek, r1; Codex HIGH):** `/api/licenses/expire-overdue?as_of=…` bütün lisansları geri dönüşsüz bitirebiliyordu (BR-10). Uç kaldırıldı.
 4. **Pay toplamı %100'ü aşabiliyordu (Kritik, r2):** lisansa açık esere sonradan yazar daveti payları %150'ye çıkarıyor, ödemede kart çekildikten sonra 500 alınıyordu. Davet yalnızca onay bekleyen esere ve boşta kalan payla; eser ancak paylar tam %100 ise lisansa açılıyor; pay dağılımı karttan çekmeden önce hesaplanıyor (bozuksa 409, kart çekilmez).
 5. **Süresi dolan davet eseri kilitliyordu (Codex HIGH, r3):** 14 günü geçen bekleyen davet onay sayımında sayılıyor, aynı e-postaya yeniden davet de engelleniyordu. Davet ve onay işlemlerinde süresi dolan davetler artık "expired" yapılıyor; yayınevi yeniden davet gönderebiliyor.
+
+İncelemelerden sonra kullanıcı isteğiyle yapılan ek düzeltmeler:
+- **Hata mesajlarında İngilizce durum adı / teknik kod (UI-3, YER-1):** 409 mesajları artık ön yüzdeki Türkçe etiketleri kullanıyor (ör. "Talep “Ödeme Bekleniyor” durumundan “Talep Edildi” durumuna geçirilemez."); `(split_percent)`, `(Bearer token)`, `idempotency` gibi teknik kodlar kaldırıldı; çerçevenin İngilizce varsayılanları ("Not Found", "Method Not Allowed") Türkçeye çevriliyor. Ön yüz talep etiketleri rapordaki adlara eşitlendi ("Hak Sahipleri Onayı Bekleniyor", "Onaylandı", "Aktif"). Test: `tests/test_turkce_mesajlar.py` bütün `detail`/`ValueError` metinlerini tarar ve etiketlerin ön yüzle aynı olduğunu denetler.
 
 ### 0.6 Review notları (düzeltilmedi — Orta/Düşük önem)
 

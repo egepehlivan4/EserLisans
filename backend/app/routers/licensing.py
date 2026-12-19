@@ -15,7 +15,7 @@ from app.api.deps import get_current_user, require_roles
 from app.config import ayarlar
 from app.core.audit import get_client_ip, record_audit
 from app.core.email import send_transactional_email
-from app.core.turkce import ISTANBUL, format_date_tr
+from app.core.turkce import ISTANBUL, REQUEST_STATUS_TR, format_date_tr
 from app.database import get_db
 from app.models.catalog import LicenseTerms, Work, WorkAuthor
 from app.models.enums import (
@@ -73,7 +73,10 @@ def transition_request_status(license_req: LicenseRequest, target: RequestStatus
     if target not in allowed:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Geçersiz lisans durum geçişi: {license_req.status.value} -> {target.value}",
+            detail=(
+                f"Talep “{REQUEST_STATUS_TR[license_req.status]}” durumundan "
+                f"“{REQUEST_STATUS_TR[target]}” durumuna geçirilemez."
+            ),
         )
     license_req.status = target
 
@@ -397,7 +400,10 @@ def decide_license_request(
     if license_req.status != RequestStatus.AWAITING_APPROVAL:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Bu talep değerlendirme aşamasında değildir (mevcut durum: {license_req.status.value}).",
+            detail=(
+                "Bu talep değerlendirme aşamasında değildir "
+                f"(mevcut durum: {REQUEST_STATUS_TR[license_req.status]})."
+            ),
         )
 
     # BFR-18: Tekrarlı onay/ret kontrolü
@@ -577,7 +583,7 @@ def pay_license_request(
         if existing_payment.request_id != license_req.id:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail="Bu idempotency anahtarı başka bir lisans talebi için kullanılmıştır.",
+                detail="Bu ödeme isteği başka bir lisans talebi için kullanılmıştır.",
             )
         return PaymentAttemptResponse(
             payment=PaymentResponse.model_validate(existing_payment),

@@ -62,7 +62,7 @@ def calculate_revenue_shares(
 
     splits_sum = sum((Decimal(sp) for _, sp in author_splits), Decimal("0"))
     if splits_sum != _HUNDRED:
-        raise ValueError("Yazar pay oranlarının (split_percent) toplamı 100 olmalıdır.")
+        raise ValueError("Yazar pay oranlarının toplamı 100 olmalıdır.")
 
     platform_amount = _q2(total * rate)
     distributable = total - platform_amount

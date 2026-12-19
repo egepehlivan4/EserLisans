@@ -81,7 +81,7 @@ class WorkCreateRequest(BaseModel):
     def validate_author_splits(self) -> "WorkAuthorInput | WorkCreateRequest":
         total_split = sum((a.split_percent for a in self.authors), Decimal("0"))
         if total_split != Decimal("100"):
-            raise ValueError("Yazarların pay oranları (split_percent) toplamı 100 olmalıdır.")
+            raise ValueError("Yazarların pay oranları toplamı 100 olmalıdır.")
         return self
 
 

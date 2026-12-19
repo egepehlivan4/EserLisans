@@ -3,7 +3,7 @@ from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from zoneinfo import ZoneInfo
 
-from app.models.enums import IntendedUse, PermissionLevel, RequestStatus
+from app.models.enums import IntendedUse, PermissionLevel, RequestStatus, TermsStatus
 
 ISTANBUL = ZoneInfo("Europe/Istanbul")
 
@@ -44,6 +44,13 @@ REQUEST_STATUS_TR: dict[RequestStatus, str] = {
     RequestStatus.ACTIVE: "Aktif",
     RequestStatus.EXPIRED: "Süresi Doldu",
     RequestStatus.REJECTED: "Reddedildi",
+}
+# Ön yüzdeki etiketlerle aynı (frontend/src/utils/format.ts TERMS_STATUS_META)
+TERMS_STATUS_TR: dict[TermsStatus, str] = {
+    TermsStatus.PROPOSED: "Teklif Edildi",
+    TermsStatus.REVISION_REQUESTED: "Revizyon İstendi",
+    TermsStatus.APPROVED: "Onaylandı",
+    TermsStatus.SUPERSEDED: "Eski Sürüm",
 }
 PERMISSION_LEVEL_TR: dict[PermissionLevel, str] = {
     PermissionLevel.ACADEMIC_ONLY: "Yalnızca akademik / ticari olmayan",

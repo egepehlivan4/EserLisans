@@ -12,7 +12,7 @@ from app.api.deps import get_current_user, require_publisher, require_roles
 from app.config import ayarlar
 from app.core.audit import get_client_ip, record_audit
 from app.core.email import send_transactional_email
-from app.core.turkce import format_tl
+from app.core.turkce import TERMS_STATUS_TR, format_tl
 from app.database import get_db
 from app.models.catalog import IsbnCatalog, LicenseTerms, TermsApproval, Work, WorkAuthor
 from app.models.enums import (
@@ -288,7 +288,7 @@ def lookup_author(
     if not author_code and not email:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="author_code veya email parametresi verilmelidir.",
+            detail="Yazar ID veya e-posta adresi girilmelidir.",
         )
 
     stmt = select(User).where(User.role == UserRole.AUTHOR, User.is_active.is_(True))
@@ -341,7 +341,7 @@ def create_work(
     if not resolved_title:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Künye dış servislerde bulunamadı; eser başlığını (title) elle girmelisiniz.",
+            detail="Künye dış servislerde bulunamadı; eser başlığını elle girmelisiniz.",
         )
 
     metadata_source = lookup.metadata_source if lookup.found else WorkMetadataSource.MANUAL
@@ -691,7 +691,7 @@ def decide_on_terms(
     if terms.status != TermsStatus.PROPOSED:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Bu koşul sürümü artık onay beklemiyor (mevcut durum: {terms.status.value}).",
+            detail=f"Bu koşul sürümü artık onay beklemiyor (mevcut durum: {TERMS_STATUS_TR[terms.status]}).",
         )
 
     existing_approval = db.scalar(

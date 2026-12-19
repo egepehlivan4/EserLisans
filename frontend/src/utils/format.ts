@@ -76,10 +76,10 @@ export const REQUEST_STATUS_META: Record<
   { label: string; badge: string }
 > = {
   requested: { label: 'Talep Edildi', badge: 'badge-indigo' },
-  awaiting_approval: { label: 'Hak Sahipleri Onayı Bekliyor', badge: 'badge-amber' },
-  approved: { label: 'Onaylandı — Sözleşme Bekleniyor', badge: 'badge-indigo' },
+  awaiting_approval: { label: 'Hak Sahipleri Onayı Bekleniyor', badge: 'badge-amber' },
+  approved: { label: 'Onaylandı', badge: 'badge-indigo' },
   awaiting_payment: { label: 'Ödeme Bekleniyor', badge: 'badge-amber' },
-  active: { label: 'Aktif Lisans', badge: 'badge-sage' },
+  active: { label: 'Aktif', badge: 'badge-sage' },
   expired: { label: 'Süresi Doldu', badge: 'badge-slate' },
   rejected: { label: 'Reddedildi', badge: 'badge-rose' },
 };

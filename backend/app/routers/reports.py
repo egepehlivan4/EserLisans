@@ -97,8 +97,8 @@ def submit_usage_report(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(
-                "Kullanım raporu yalnızca 'active' durumundaki lisanslar için bildirilebilir "
-                f"(mevcut durum: {lic.request.status.value})."
+                "Kullanım raporu yalnızca “Aktif” durumdaki lisanslar için bildirilebilir "
+                f"(mevcut durum: {REQUEST_STATUS_TR[lic.request.status]})."
             ),
         )
 
