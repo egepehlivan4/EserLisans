@@ -852,6 +852,7 @@ export function PublisherPanel() {
                                   ? 'Revizyona yanıt ver'
                                   : 'Koşulları değiştir'}
                               </button>
+                              {w.status === 'pending_approval' && (
                               <button
                                 type="button"
                                 className="btn-secondary"
@@ -863,6 +864,7 @@ export function PublisherPanel() {
                               >
                                 Yazar Davet Et
                               </button>
+                              )}
                             </div>
                           </td>
                         </tr>
