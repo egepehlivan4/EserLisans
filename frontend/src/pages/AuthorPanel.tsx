@@ -126,9 +126,14 @@ export function AuthorPanel() {
     }
   };
 
+  // UI-4: eseri kullanıma kapatma ikinci onay ister
+  const [closingWork, setClosingWork] = useState<Work | null>(null);
+  const [closingBusy, setClosingBusy] = useState(false);
+
   const handleMarkUnavailable = async (work: Work) => {
     setError('');
     setFeedback('');
+    setClosingBusy(true);
     try {
       const updated = await apiFetch<Work>(
         `/api/works/${work.id}/mark-unavailable`,
@@ -140,9 +145,12 @@ export function AuthorPanel() {
         }
       );
       setWorks((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
-      setFeedback(`"${updated.title}" tek tıkla "Kullanılamaz" olarak işaretlendi.`);
+      setFeedback(`"${updated.title}" yapay zekâ eğitimine kapatıldı.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'İşlem başarısız.');
+    } finally {
+      setClosingBusy(false);
+      setClosingWork(null);
     }
   };
 
@@ -467,9 +475,9 @@ export function AuthorPanel() {
                               <button
                                 type="button"
                                 className="btn-danger"
-                                onClick={() => handleMarkUnavailable(w)}
+                                onClick={() => setClosingWork(w)}
                               >
-                                Kullanılamaz Yap
+                                Eserimi kullanıma kapat
                               </button>
                             )}
                           </div>
@@ -740,6 +748,37 @@ export function AuthorPanel() {
       )}
 
       {activeTab === 'audit' && <AuditLogSection />}
+
+      {closingWork && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="close-work-title">
+          <div className="modal-card">
+            <h2 id="close-work-title">Eseri kullanıma kapat</h2>
+            <p>
+              <strong>{closingWork.title}</strong> yapay zekâ eğitimine kapatılacak: arama sonuçlarından
+              çıkar ve yeni lisans talebi alamaz. Mevcut aktif lisanslar süreleri bitene kadar geçerli
+              kalır. Devam etmek istiyor musunuz?
+            </p>
+            <div className="action-group">
+              <button
+                type="button"
+                className="btn-danger"
+                disabled={closingBusy}
+                onClick={() => handleMarkUnavailable(closingWork)}
+              >
+                {closingBusy ? 'Kapatılıyor…' : 'Evet, kullanıma kapat'}
+              </button>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={closingBusy}
+                onClick={() => setClosingWork(null)}
+              >
+                Vazgeç
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {usageReports !== null && (
         <div className="modal-backdrop" role="dialog" aria-modal="true">
