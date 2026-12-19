@@ -231,7 +231,17 @@ export function AuthorPanel() {
   ).length;
 
   return (
-    <DashboardLayout title="Yazar Paneli">
+    <DashboardLayout
+      title="Yazar Paneli"
+      nav={[
+        { key: 'works', label: <>Eserlerim & Koşul Onayları ({pendingTermsCount})</> },
+        { key: 'requests', label: <>Lisans Talepleri ({pendingReqCount})</> },
+        { key: 'revenue', label: <>Gelir Payım & Raporlar</> },
+        { key: 'audit', label: <>İşlem Geçmişi</> },
+      ]}
+      activeNav={activeTab}
+      onNavigate={setActiveTab}
+    >
       <div className="stats-grid">
         <div className="stat-card accent-indigo">
           <div className="stat-label">Benzersiz Yazar Kodunuz</div>
@@ -258,36 +268,6 @@ export function AuthorPanel() {
         </div>
       </div>
 
-      <nav className="tabs" aria-label="Yazar paneli sekmeleri">
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'works' ? 'active' : ''}`}
-          onClick={() => setActiveTab('works')}
-        >
-          Eserlerim & Koşul Onayları ({pendingTermsCount})
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'requests' ? 'active' : ''}`}
-          onClick={() => setActiveTab('requests')}
-        >
-          Lisans Talepleri ({pendingReqCount})
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'revenue' ? 'active' : ''}`}
-          onClick={() => setActiveTab('revenue')}
-        >
-          Gelir Payım & Raporlar
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'audit' ? 'active' : ''}`}
-          onClick={() => setActiveTab('audit')}
-        >
-          İşlem Geçmişi
-        </button>
-      </nav>
 
       {error && (
         <div className="error-box" role="alert">

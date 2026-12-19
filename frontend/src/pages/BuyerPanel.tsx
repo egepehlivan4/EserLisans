@@ -304,7 +304,17 @@ export function BuyerPanel() {
   ).length;
 
   return (
-    <DashboardLayout title="Lisans Alıcısı Paneli">
+    <DashboardLayout
+      title="Lisans Alıcısı Paneli"
+      nav={[
+        { key: 'catalog', label: <>Eser Kataloğu</> },
+        { key: 'requests', label: <>Taleplerim & Ödeme ({requests.length})</> },
+        { key: 'usage', label: <>Kullanım Beyanları</> },
+        { key: 'audit', label: <>İşlem Geçmişi</> },
+      ]}
+      activeNav={activeTab}
+      onNavigate={setActiveTab}
+    >
       <div className="stats-grid">
         <div className="stat-card">
           <div className="stat-label">Lisanslanabilir Eserler</div>
@@ -320,36 +330,6 @@ export function BuyerPanel() {
         </div>
       </div>
 
-      <nav className="tabs" aria-label="Lisans alıcısı sekmeleri">
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'catalog' ? 'active' : ''}`}
-          onClick={() => setActiveTab('catalog')}
-        >
-          Eser Kataloğu
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'requests' ? 'active' : ''}`}
-          onClick={() => setActiveTab('requests')}
-        >
-          Taleplerim & Ödeme ({requests.length})
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'usage' ? 'active' : ''}`}
-          onClick={() => setActiveTab('usage')}
-        >
-          Kullanım Beyanları
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'audit' ? 'active' : ''}`}
-          onClick={() => setActiveTab('audit')}
-        >
-          İşlem Geçmişi
-        </button>
-      </nav>
 
       {error && (
         <div className="error-box" role="alert">

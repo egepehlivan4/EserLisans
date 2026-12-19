@@ -71,23 +71,13 @@ export function AdminPanel() {
     <DashboardLayout
       title="Sistem Yöneticisi"
       description="Sorun bildirilen hesapları gerekçeyle askıya alın ya da yeniden açın; işlem geçmişini inceleyin."
+      nav={[
+        { key: 'accounts', label: <>Hesaplar</> },
+        { key: 'audit', label: <>İşlem geçmişi</> },
+      ]}
+      activeNav={activeTab}
+      onNavigate={setActiveTab}
     >
-      <nav className="tabs" aria-label="Sistem yöneticisi sekmeleri">
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'accounts' ? 'active' : ''}`}
-          onClick={() => setActiveTab('accounts')}
-        >
-          Hesaplar
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'audit' ? 'active' : ''}`}
-          onClick={() => setActiveTab('audit')}
-        >
-          İşlem geçmişi
-        </button>
-      </nav>
 
       {error && (
         <div className="error-box" role="alert">

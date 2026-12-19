@@ -393,7 +393,17 @@ export function PublisherPanel() {
   const previewNet = numericFee * 0.85;
 
   return (
-    <DashboardLayout title="Yayınevi Yetkilisi Paneli">
+    <DashboardLayout
+      title="Yayınevi Yetkilisi Paneli"
+      nav={[
+        { key: 'works', label: <>Eserlerim ({works.length})</> },
+        { key: 'requests', label: <>Lisans Talepleri ({awaitingReqCount} Bekleyen)</> },
+        { key: 'revenue', label: <>Gelir Payı & Raporlar</> },
+        { key: 'audit', label: <>İşlem Geçmişi</> },
+      ]}
+      activeNav={activeTab}
+      onNavigate={setActiveTab}
+    >
       <div className="stats-grid">
         <div className="stat-card">
           <div className="stat-label">Kayıtlı Eser Sayısı</div>
@@ -415,36 +425,6 @@ export function PublisherPanel() {
         </div>
       </div>
 
-      <nav className="tabs" aria-label="Yayınevi sekmeleri">
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'works' ? 'active' : ''}`}
-          onClick={() => setActiveTab('works')}
-        >
-          Eserlerim ({works.length})
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'requests' ? 'active' : ''}`}
-          onClick={() => setActiveTab('requests')}
-        >
-          Lisans Talepleri ({awaitingReqCount} Bekleyen)
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'revenue' ? 'active' : ''}`}
-          onClick={() => setActiveTab('revenue')}
-        >
-          Gelir Payı & Raporlar
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'audit' ? 'active' : ''}`}
-          onClick={() => setActiveTab('audit')}
-        >
-          İşlem Geçmişi
-        </button>
-      </nav>
 
       {error && (
         <div className="error-box" role="alert">
