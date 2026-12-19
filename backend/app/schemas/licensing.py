@@ -153,9 +153,3 @@ class RevenueSummaryResponse(BaseModel):
     total_amount: Decimal
     count: int
     items: list[RevenueShareResponse]
-
-
-class ExpireLicensesResponse(BaseModel):
-    expired_count: int
-    reminded_count: int
-    payment_timeout_count: int = 0

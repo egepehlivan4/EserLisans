@@ -121,9 +121,11 @@ def test_usage_report_lifecycle_and_validation(
         assert len(lst.json()) == 1
 
     # Lisans süresi dolduktan sonra yeni kullanım raporu 409 dönmeli (BFR-27)
-    admin_h = auth_headers(client, admin_user.email, "AdminSifre123!")
+    # Günlük görev (scheduler servisi) bitiş tarihinden sonra çalışır
+    from app.routers.licensing import process_license_expirations
+
     future = date.today() + timedelta(days=400)
-    client.post(f"/api/licenses/expire-overdue?as_of={future}", headers=admin_h)
+    assert process_license_expirations(db_session, as_of_date=future).expired_count == 1
 
     after_expire = client.post(
         f"/api/licenses/{license_id}/usage-reports",
@@ -270,6 +272,11 @@ def test_admin_sees_no_business_data(
     logs = client.get("/api/audit-logs", headers=admin_h).json()
     accepted = next(r for r in logs if r["action"] == "license_request.contract_accepted")
     assert accepted["new_value"]["fee_amount"] == "[gizli]"
+    # payment.succeeded: tutar, komisyon ve yayınevi payı da gizli (komisyondan bedel hesaplanamaz)
+    paid = next(r for r in logs if r["action"] == "payment.succeeded")
+    for key, value in paid["new_value"].items():
+        if key not in {"request_id", "request_status", "license_number", "status", "provider"}:
+            assert value == "[gizli]", (key, value)
     assert accepted["new_value"]["status"] == "awaiting_payment"
     flat = str([(r["old_value"], r["new_value"]) for r in logs])
     assert "10000" not in flat and "5100" not in flat and "3400" not in flat

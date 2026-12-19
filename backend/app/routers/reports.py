@@ -3,6 +3,7 @@ import csv
 from datetime import datetime
 from decimal import Decimal
 import io
+import re
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import select
@@ -221,12 +222,18 @@ COMMERCIAL_KEYS = frozenset(
     }
 )
 REDACTED = "[gizli]"
+# Sonradan eklenecek para/oran alanları da kaçmasın diye ad kalıbı da kullanılır
+COMMERCIAL_KEY_PATTERN = re.compile(r"amount|fee|pct|percent|commission|share")
+
+
+def _is_commercial(key: str) -> bool:
+    return key in COMMERCIAL_KEYS or bool(COMMERCIAL_KEY_PATTERN.search(key))
 
 
 def _redact_commercial(value):
     if isinstance(value, dict):
         return {
-            k: (REDACTED if k in COMMERCIAL_KEYS and v is not None else _redact_commercial(v))
+            k: (REDACTED if _is_commercial(k) and v is not None else _redact_commercial(v))
             for k, v in value.items()
         }
     if isinstance(value, list):

@@ -1,5 +1,5 @@
 """Gelir paylaşımı ve kuruş yuvarlama hesaplama servisi (SCRUM-91: BFR-25, B7)."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal, ROUND_HALF_UP
 
 from app.config import ayarlar
@@ -89,16 +89,16 @@ def calculate_revenue_shares(
         )
 
     # Yarım kuruş yukarı yuvarlama, çok küçük bedellerde yazar toplamını havuzun üstüne çıkarabilir
-    # (örn. havuz 0,03, iki yazar 0,02 + 0,02). Fazlalık son yazardan düşülür; yazarlar havuzu aşmaz.
+    # (örn. havuz 0,03, iki yazar 0,02 + 0,02). Fazlalık kuruş kuruş o anda en büyük paydan düşülür
+    # (eşitlikte sıradaki son yazardan);
+    # böylece yazarlar havuzu aşmaz ve hiçbir pay negatif olmaz (DB: ck_revenue_shares_amount_nonnegative).
     excess = sum((a.amount for a in allocations), Decimal("0.00")) - author_pool
-    if excess > 0:
-        last = allocations[-1]
-        allocations[-1] = AuthorShareAllocation(
-            author_id=last.author_id,
-            split_percent=last.split_percent,
-            effective_share_percent=last.effective_share_percent,
-            amount=last.amount - excess,
-        )
+    while excess > 0:
+        i = max(range(len(allocations)), key=lambda k: (allocations[k].amount, k))
+        allocations[i] = replace(allocations[i], amount=allocations[i].amount - _KURUS)
+        excess -= _KURUS
+    if any(a.amount < 0 for a in allocations):
+        raise ValueError("Yazar payı negatif olamaz.")
 
     # Yayınevi kalan tutarı alır: bütün payların toplamı bedele kuruşu kuruşuna eşittir (BR-7).
     publisher_amount = total - platform_amount - sum((a.amount for a in allocations), Decimal("0.00"))
