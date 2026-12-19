@@ -38,7 +38,7 @@ class AuthorLookupResponse(BaseModel):
 class WorkAuthorInput(BaseModel):
     author_code: str | None = Field(default=None, max_length=20)
     email: EmailStr | None = None
-    split_percent: Decimal = Field(default=Decimal("100.00"), gt=0, le=100)
+    split_percent: Decimal = Field(default=Decimal("100.00"), gt=0, le=100, decimal_places=2)
 
     @model_validator(mode="after")
     def require_code_or_email(self) -> "WorkAuthorInput":
@@ -50,11 +50,15 @@ class WorkAuthorInput(BaseModel):
 
 class TermsProposalInput(BaseModel):
     permission_level: PermissionLevel = PermissionLevel.UNAVAILABLE
-    fee_amount: Decimal = Field(default=Decimal("0.00"), ge=0)
+    # FR-4.3.2: 0 – 9.999.999.999,99 TL, en çok iki ondalık
+    fee_amount: Decimal = Field(
+        default=Decimal("0.00"), ge=0, le=Decimal("9999999999.99"), decimal_places=2
+    )
     currency: str = Field(default="TRY", min_length=3, max_length=3)
-    duration_months: int = Field(default=36, gt=0, le=120)
-    author_share_pct: Decimal = Field(default=Decimal("60.00"), ge=0, le=100)
-    publisher_share_pct: Decimal = Field(default=Decimal("40.00"), ge=0, le=100)
+    duration_months: int = Field(default=36, ge=1, le=120)
+    # FR-4.3.5: %0 – %100, en çok iki ondalık
+    author_share_pct: Decimal = Field(default=Decimal("60.00"), ge=0, le=100, decimal_places=2)
+    publisher_share_pct: Decimal = Field(default=Decimal("40.00"), ge=0, le=100, decimal_places=2)
     revision_note: str | None = Field(default=None, max_length=1000)
 
     @model_validator(mode="after")
