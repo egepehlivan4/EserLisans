@@ -1,5 +1,5 @@
 """Sprint 3 testleri: SCRUM-44, SCRUM-46, SCRUM-45, SCRUM-85."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi.testclient import TestClient
 import pytest
@@ -12,7 +12,7 @@ from app.models.enums import CatalogSource, InvitationStatus, UserRole
 from app.models.identity import Invitation, User
 from app.services import isbn_service
 from app.services.isbn_service import normalize_turkish, validate_and_normalize_isbn
-from tests.conftest import auth_headers
+from tests.conftest import auth_headers, postgres_only
 
 
 def _create_author(db: Session, email: str, first_name: str, last_name: str) -> User:
@@ -164,7 +164,7 @@ def test_maker_checker_approval_revision_unavailable_and_turkish_search(
 
     # Onaylanmadan lisans alıcısı göremez (BFR-12, BFR-14)
     assert client.get("/api/works", headers=licensee_headers).json() == []
-    assert client.get(f"/api/works/{work_id}", headers=licensee_headers).status_code == 403
+    assert client.get(f"/api/works/{work_id}", headers=licensee_headers).status_code == 404
 
     # Yazar revizyon talep eder (SCRUM-45 / BFR-10)
     rev_resp = client.post(
@@ -297,3 +297,461 @@ def test_unregistered_author_invitation_and_registration_link(
     )
     assert approve.status_code == 200
     assert approve.json()["status"] == "licensable"
+
+def test_author_selection_rules_on_work_registration(
+    client: TestClient,
+    db_session: Session,
+    approved_publisher_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """FR-4.2.6, FR-4.2.7, FR-4.2.8: yazar seçimi Yazar ID ya da e-postayla, yalnızca biriyle."""
+    monkeypatch.setattr(isbn_service, "_fetch_google_books", lambda isbn: None)
+    monkeypatch.setattr(isbn_service, "_fetch_open_library", lambda isbn: None)
+    author = _create_author(db_session, "kayitli@yazar.com", "Ali", "Yazar")
+    _create_licensee(db_session, "alici.yazar.degil@nlp.com")
+    pub_h = auth_headers(client, approved_publisher_user.email, "Yayinevi123!")
+
+    def register(authors: list[dict]):
+        return client.post(
+            "/api/works",
+            headers=pub_h,
+            json={"isbn": "9780306406157", "title": "Seçim Kuralları", "authors": authors},
+        )
+
+    both = register([{"author_code": author.author_code, "email": author.email, "split_percent": "100"}])
+    assert both.status_code == 422
+    neither = register([{"split_percent": "100"}])
+    assert neither.status_code == 422
+    unknown_code = register([{"author_code": "YAZ-00000000", "split_percent": "100"}])
+    assert unknown_code.status_code == 404
+    non_author = register([{"email": "alici.yazar.degil@nlp.com", "split_percent": "100"}])
+    assert non_author.status_code == 422
+    assert "yazar rolünde olmayan" in non_author.json()["detail"]
+    # Kayıtlı yazar e-postayla da seçilebilir
+    ok = register([{"email": "KAYITLI@yazar.com", "split_percent": "100"}])
+    assert ok.status_code == 201, ok.text
+    assert ok.json()["authors"][0]["author_id"] == author.id
+
+
+@pytest.mark.parametrize(
+    "terms_patch,expected",
+    [
+        ({"fee_amount": "0"}, 201),
+        ({"fee_amount": "9999999999.99"}, 201),
+        ({"fee_amount": "10000000000.00"}, 422),
+        ({"fee_amount": "10.001"}, 422),
+        ({"fee_amount": "-1"}, 422),
+        ({"duration_months": 1}, 201),
+        ({"duration_months": 120}, 201),
+        ({"duration_months": 0}, 422),
+        ({"duration_months": 121}, 422),
+        ({"author_share_pct": "0", "publisher_share_pct": "100"}, 201),
+        ({"author_share_pct": "100", "publisher_share_pct": "0"}, 201),
+        ({"author_share_pct": "50.555", "publisher_share_pct": "49.445"}, 422),
+        ({"author_share_pct": "60", "publisher_share_pct": "30"}, 422),
+    ],
+)
+def test_terms_boundary_values(
+    client: TestClient,
+    db_session: Session,
+    approved_publisher_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+    terms_patch: dict,
+    expected: int,
+):
+    """FR-4.3.2, FR-4.3.4, FR-4.3.5 ve Tablo 37 sınır değerleri."""
+    monkeypatch.setattr(isbn_service, "_fetch_google_books", lambda isbn: None)
+    monkeypatch.setattr(isbn_service, "_fetch_open_library", lambda isbn: None)
+    author = _create_author(db_session, "sinir@yazar.com", "Sınır", "Yazar")
+    pub_h = auth_headers(client, approved_publisher_user.email, "Yayinevi123!")
+    terms = {
+        "permission_level": "commercial_included",
+        "fee_amount": "100",
+        "duration_months": 12,
+        "author_share_pct": "60",
+        "publisher_share_pct": "40",
+        **terms_patch,
+    }
+    resp = client.post(
+        "/api/works",
+        headers=pub_h,
+        json={
+            "isbn": "9780306406157",
+            "title": "Sınır Değerleri",
+            "authors": [{"author_code": author.author_code, "split_percent": "100"}],
+            "terms": terms,
+        },
+    )
+    assert resp.status_code == expected, resp.text
+
+
+def test_terms_default_permission_and_duration(
+    client: TestClient,
+    db_session: Session,
+    approved_publisher_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """FR-4.3.1 ve FR-4.3.4: izin belirtilmezse 'Kullanılamaz', süre belirtilmezse 36 ay."""
+    monkeypatch.setattr(isbn_service, "_fetch_google_books", lambda isbn: None)
+    monkeypatch.setattr(isbn_service, "_fetch_open_library", lambda isbn: None)
+    author = _create_author(db_session, "varsayilan@yazar.com", "Varsayılan", "Yazar")
+    pub_h = auth_headers(client, approved_publisher_user.email, "Yayinevi123!")
+    resp = client.post(
+        "/api/works",
+        headers=pub_h,
+        json={
+            "isbn": "9780306406157",
+            "title": "Varsayılanlar",
+            "authors": [{"author_code": author.author_code, "split_percent": "100"}],
+            "terms": {"author_share_pct": "60", "publisher_share_pct": "40"},
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["current_terms"]["permission_level"] == "unavailable"
+    assert resp.json()["current_terms"]["duration_months"] == 36
+
+
+def test_revision_request_with_proposed_values_shown_to_publisher(
+    client: TestClient,
+    db_session: Session,
+    approved_publisher_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """FR-4.4.3, FR-4.4.4, FR-4.4.5: açıklama 5–1000 karakter, önerilen pay (tam sayı) ve bedel;
+    yayınevi önerilen değerlerle %15 komisyon sonrası kendi payını görür."""
+    monkeypatch.setattr(isbn_service, "_fetch_google_books", lambda isbn: None)
+    monkeypatch.setattr(isbn_service, "_fetch_open_library", lambda isbn: None)
+    author = _create_author(db_session, "revizyon@yazar.com", "Rev", "Yazar")
+    pub_h = auth_headers(client, approved_publisher_user.email, "Yayinevi123!")
+    auth_h = auth_headers(client, author.email, "YazarSifre123!")
+    work = client.post(
+        "/api/works",
+        headers=pub_h,
+        json={
+            "isbn": "9780306406157",
+            "title": "Revizyon Eseri",
+            "authors": [{"author_code": author.author_code, "split_percent": "100"}],
+            "terms": {
+                "permission_level": "commercial_included",
+                "fee_amount": "10000.00",
+                "author_share_pct": "60",
+                "publisher_share_pct": "40",
+            },
+        },
+    ).json()
+    url = f"/api/works/{work['id']}/terms/{work['current_terms']['id']}/decision"
+
+    too_short = client.post(url, headers=auth_h, json={"decision": "revision_requested", "comment": "kısa"})
+    assert too_short.status_code == 422
+    non_int = client.post(
+        url, headers=auth_h,
+        json={"decision": "revision_requested", "comment": "Pay artsın lütfen.", "proposed_author_share_pct": 70.5},
+    )
+    assert non_int.status_code == 422
+    approve_with_values = client.post(
+        url, headers=auth_h, json={"decision": "approved", "proposed_fee_amount": "1"}
+    )
+    assert approve_with_values.status_code == 422
+
+    ok = client.post(
+        url,
+        headers=auth_h,
+        json={
+            "decision": "revision_requested",
+            "comment": "Yazar payı %70, bedel 12.000 TL olsun.",
+            "proposed_author_share_pct": 70,
+            "proposed_fee_amount": "12000.00",
+        },
+    )
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["status"] == "pending_approval"
+
+    pub_view = client.get(f"/api/works/{work['id']}", headers=pub_h).json()
+    approval = pub_view["current_terms"]["approvals"][0]
+    assert pub_view["current_terms"]["status"] == "revision_requested"
+    assert approval["comment"] == "Yazar payı %70, bedel 12.000 TL olsun."
+    assert approval["proposed_author_share_pct"] == 70
+    assert approval["proposed_fee_amount"] == "12000.00"
+    # 12.000 − 1.800 komisyon = 10.200; yazar %70 = 7.140; yayınevi = 3.060
+    assert approval["proposed_publisher_amount"] == "3060.00"
+
+
+def test_turkish_formatting_helpers():
+    """YER-2, YER-3: 10.000,00 TL ve GG.AA.YYYY biçimleri."""
+    from datetime import date, datetime, timezone
+    from decimal import Decimal
+
+    from app.core.turkce import format_date_tr, format_decimal_tr, format_tl
+
+    assert format_tl(Decimal("10000")) == "10.000,00 TL"
+    assert format_tl(Decimal("1234567.5")) == "1.234.567,50 TL"
+    assert format_decimal_tr(Decimal("0.05")) == "0,05"
+    assert format_date_tr(date(2026, 12, 1)) == "01.12.2026"
+    # 31.12 23:30 UTC → İstanbul'da 01.01
+    assert format_date_tr(datetime(2026, 12, 31, 21, 30, tzinfo=timezone.utc)) == "01.01.2027"
+
+
+def _seed_licensable_works(db: Session, publisher: User, author: User, titles: list[str]) -> list[int]:
+    """Doğrudan ORM ile onaylı, lisansa açık eserler oluşturur (arama testleri için)."""
+    from decimal import Decimal
+
+    from app.isbn import isbn13_check_digit
+    from app.models.catalog import LicenseTerms, Work, WorkAuthor
+    from app.models.enums import PermissionLevel, TermsStatus, WorkMetadataSource, WorkStatus
+
+    ids = []
+    for idx, title in enumerate(titles):
+        base = f"978000{idx:06d}"
+        work = Work(
+            isbn=base + isbn13_check_digit(base),
+            title=title,
+            publisher_org_id=publisher.organization_id,
+            metadata_source=WorkMetadataSource.MANUAL,
+            status=WorkStatus.LICENSABLE,
+            registered_by_user_id=publisher.id,
+        )
+        db.add(work)
+        db.flush()
+        db.add(WorkAuthor(work_id=work.id, author_id=author.id, split_percent=Decimal("100")))
+        db.add(
+            LicenseTerms(
+                work_id=work.id, version_no=1, permission_level=PermissionLevel.COMMERCIAL_INCLUDED,
+                fee_amount=Decimal("100"), duration_months=12, author_share_pct=Decimal("60"),
+                publisher_share_pct=Decimal("40"), status=TermsStatus.APPROVED,
+                proposed_by_user_id=publisher.id,
+            )
+        )
+        ids.append(work.id)
+    db.commit()
+    return ids
+
+
+def test_search_sorted_by_title_with_default_and_max_limit(
+    client: TestClient, db_session: Session, approved_publisher_user: User
+):
+    """FR-4.5.4: başlığa göre sıralı; varsayılan 50, istekle en çok 200 sonuç."""
+    author = _create_author(db_session, "cok@yazar.com", "Çok", "Eser")
+    titles = [f"Eser {i:03d}" for i in range(55, 0, -1)] + ["Çağdaş Türk Dili", "Zaman"]
+    _seed_licensable_works(db_session, approved_publisher_user, author, titles)
+    _create_licensee(db_session)
+    lic_h = auth_headers(client, "alici@nlp.com", "AliciSifre123!")
+
+    default = client.get("/api/works", headers=lic_h).json()
+    assert len(default) == 50
+    assert [w["title"] for w in default[:3]] == ["Çağdaş Türk Dili", "Eser 001", "Eser 002"]
+    all_rows = client.get("/api/works?limit=200", headers=lic_h).json()
+    assert len(all_rows) == 57
+    assert all_rows[-1]["title"] == "Zaman"
+    assert client.get("/api/works?limit=201", headers=lic_h).status_code == 422
+
+
+def test_search_isbn_with_dashes_and_literal_wildcards(
+    client: TestClient, db_session: Session, approved_publisher_user: User
+):
+    """FR-4.5.3, FR-4.5.5: tireli ISBN tam eşleşme; % ve _ joker değil düz karakterdir."""
+    author = _create_author(db_session, "joker@yazar.com", "Joker", "Yazar")
+    ids = _seed_licensable_works(db_session, approved_publisher_user, author, ["Yüzde %50 Kitap", "Alt_Çizgi", "Düz"])
+    _create_licensee(db_session)
+    lic_h = auth_headers(client, "alici@nlp.com", "AliciSifre123!")
+    isbn = client.get(f"/api/works/{ids[0]}", headers=lic_h).json()["isbn"]
+    dashed = f"{isbn[:3]}-{isbn[3:6]}-{isbn[6:12]}-{isbn[12]}"
+    assert [w["id"] for w in client.get("/api/works", headers=lic_h, params={"isbn": dashed}).json()] == [ids[0]]
+    assert [w["title"] for w in client.get("/api/works", headers=lic_h, params={"q": "%"}).json()] == ["Yüzde %50 Kitap"]
+    assert [w["title"] for w in client.get("/api/works", headers=lic_h, params={"q": "_"}).json()] == ["Alt_Çizgi"]
+
+
+def test_licensee_view_hides_shares_and_admin_sees_no_works(
+    client: TestClient, db_session: Session, approved_publisher_user: User, admin_user: User
+):
+    """FR-4.5.6, FR-4.5.7: alıcıya pay ve e-posta yok; Sistem Yöneticisi eser göremez."""
+    author = _create_author(db_session, "gizli@yazar.com", "Gizli", "Yazar")
+    [work_id] = _seed_licensable_works(db_session, approved_publisher_user, author, ["Gizlilik"])
+    _create_licensee(db_session)
+    lic_h = auth_headers(client, "alici@nlp.com", "AliciSifre123!")
+    detail = client.get(f"/api/works/{work_id}", headers=lic_h).json()
+    assert detail["authors"][0]["email"] is None
+    assert detail["authors"][0]["split_percent"] is None
+    assert detail["current_terms"]["author_share_pct"] is None
+    assert detail["current_terms"]["approvals"] == []
+    assert detail["terms_versions"] == []
+    assert detail["current_terms"]["fee_amount"] == "100.00"
+
+    pub_h = auth_headers(client, approved_publisher_user.email, "Yayinevi123!")
+    assert client.get(f"/api/works/{work_id}", headers=pub_h).json()["current_terms"]["author_share_pct"] == "60.00"
+
+    admin_h = auth_headers(client, admin_user.email, "AdminSifre123!")
+    assert client.get("/api/works", headers=admin_h).status_code == 403
+    assert client.get(f"/api/works/{work_id}", headers=admin_h).status_code == 404
+
+
+def test_suspended_publisher_works_hidden_from_licensees(
+    client: TestClient, db_session: Session, approved_publisher_user: User
+):
+    """FR-4.5.1, BR-1: yayınevi hesabı askıdaysa eser listelenmez ve talep edilemez."""
+    author = _create_author(db_session, "aski@yazar.com", "Askı", "Yazar")
+    [work_id] = _seed_licensable_works(db_session, approved_publisher_user, author, ["Askıdaki Yayınevi"])
+    _create_licensee(db_session)
+    lic_h = auth_headers(client, "alici@nlp.com", "AliciSifre123!")
+    assert len(client.get("/api/works", headers=lic_h).json()) == 1
+
+    approved_publisher_user.is_active = False
+    db_session.commit()
+    assert client.get("/api/works", headers=lic_h).json() == []
+    assert client.get(f"/api/works/{work_id}", headers=lic_h).status_code == 404
+    req = client.post(
+        "/api/license-requests",
+        headers=lic_h,
+        json={"work_id": work_id, "intended_use": "commercial", "purpose_description": "Model eğitimi amaçlı talep."},
+    )
+    assert req.status_code == 409
+
+
+@postgres_only
+def test_pg_one_approved_terms_version_per_work(
+    client: TestClient, db_session: Session, approved_publisher_user: User
+):
+    """FR-4.3.9: kısmi benzersiz indeks bir esere ikinci onaylı koşul sürümü yazılmasını engeller."""
+    from decimal import Decimal
+
+    from sqlalchemy.exc import IntegrityError
+
+    from app.models.catalog import LicenseTerms
+    from app.models.enums import PermissionLevel, TermsStatus
+
+    author = _create_author(db_session, "pg.terms@yazar.com", "Pg", "Yazar")
+    [work_id] = _seed_licensable_works(db_session, approved_publisher_user, author, ["Tek Onaylı Sürüm"])
+    db_session.add(
+        LicenseTerms(
+            work_id=work_id, version_no=2, permission_level=PermissionLevel.ACADEMIC_ONLY,
+            fee_amount=Decimal("50"), duration_months=12, author_share_pct=Decimal("50"),
+            publisher_share_pct=Decimal("50"), status=TermsStatus.APPROVED,
+            proposed_by_user_id=approved_publisher_user.id,
+        )
+    )
+    with pytest.raises(IntegrityError, match="uq_license_terms_one_approved_per_work"):
+        db_session.flush()
+    db_session.rollback()
+
+
+def test_invite_cannot_push_author_shares_over_100_or_touch_licensable_work(
+    client: TestClient,
+    db_session: Session,
+    approved_publisher_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """İnceleme r2: lisansa açık esere davet payları %150'ye çıkarıp ödemeyi bozuyordu."""
+    monkeypatch.setattr(isbn_service, "_fetch_google_books", lambda isbn: None)
+    monkeypatch.setattr(isbn_service, "_fetch_open_library", lambda isbn: None)
+    from app.routers import works as works_router
+
+    monkeypatch.setattr(works_router, "_send_invitation_email", lambda *a, **k: None)
+    author_user = _create_author(db_session, "pay.yazar@gazi.com", "Ayşe", "Demir")
+    pub_h = auth_headers(client, approved_publisher_user.email, "Yayinevi123!")
+    resp = client.post(
+        "/api/works",
+        headers=pub_h,
+        json={
+            "isbn": "9780201633610",
+            "title": "Pay Testi",
+            "authors": [{"email": author_user.email, "split_percent": "100"}],
+            "terms": {
+                "permission_level": "academic_only",
+                "fee_amount": "5000.00",
+                "author_share_pct": "60",
+                "publisher_share_pct": "40",
+            },
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    work_id = resp.json()["id"]
+
+    # Onay bekleyen eserde paylar zaten %100: yeni davet 422
+    over = client.post(
+        f"/api/works/{work_id}/invitations",
+        headers=pub_h,
+        json={"email": "ek.yazar@gazi.com", "split_percent": "50"},
+    )
+    assert over.status_code == 422
+    assert over.json()["detail"] == "Yazar payları toplamı %100'ü aşamaz."
+
+    # Yazar onaylar, eser lisansa açılır: artık davet 409
+    author_h = auth_headers(client, author_user.email, "YazarSifre123!")
+    terms_id = client.get(f"/api/works/{work_id}", headers=author_h).json()["current_terms"]["id"]
+    approve = client.post(
+        f"/api/works/{work_id}/terms/{terms_id}/decision",
+        headers=author_h,
+        json={"decision": "approved"},
+    )
+    assert approve.json()["status"] == "licensable"
+    late = client.post(
+        f"/api/works/{work_id}/invitations",
+        headers=pub_h,
+        json={"email": "ek.yazar@gazi.com", "split_percent": "1"},
+    )
+    assert late.status_code == 409
+    assert db_session.scalar(select(Invitation).where(Invitation.work_id == work_id)) is None
+
+
+
+def test_expired_invitation_can_be_resent_and_does_not_block_forever(
+    client: TestClient,
+    db_session: Session,
+    approved_publisher_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """İnceleme r3 (Codex): süresi dolan davet onayı ve yeniden daveti kalıcı olarak kilitliyordu."""
+    monkeypatch.setattr(isbn_service, "_fetch_google_books", lambda isbn: None)
+    monkeypatch.setattr(isbn_service, "_fetch_open_library", lambda isbn: None)
+    from app.routers import works as works_router
+
+    monkeypatch.setattr(works_router, "_send_invitation_email", lambda *a, **k: None)
+    author = _create_author(db_session, "kalan.yazar@gazi.com", "Ali", "Yıldız")
+    pub_h = auth_headers(client, approved_publisher_user.email, "Yayinevi123!")
+    resp = client.post(
+        "/api/works",
+        headers=pub_h,
+        json={
+            "isbn": "9780201633610",
+            "title": "Süresi Dolan Davet",
+            "authors": [
+                {"email": author.email, "split_percent": "50"},
+                {"email": "gec.yazar@gazi.com", "split_percent": "50"},
+            ],
+            "terms": {
+                "permission_level": "academic_only",
+                "fee_amount": "1000.00",
+                "author_share_pct": "60",
+                "publisher_share_pct": "40",
+            },
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    work_id = resp.json()["id"]
+
+    old = db_session.scalar(select(Invitation).where(Invitation.work_id == work_id))
+    old.expires_at = datetime.now(timezone.utc) - timedelta(days=1)
+    db_session.commit()
+
+    # Süresi dolan davetin payı boşa çıktı: aynı e-postaya yeniden davet gönderilebilir
+    again = client.post(
+        f"/api/works/{work_id}/invitations",
+        headers=pub_h,
+        json={"email": "gec.yazar@gazi.com", "split_percent": "50"},
+    )
+    assert again.status_code == 201, again.text
+    db_session.expire_all()
+    statuses = sorted(
+        i.status.value for i in db_session.scalars(select(Invitation).where(Invitation.work_id == work_id))
+    )
+    assert statuses == ["expired", "pending"]
+
+    # Mevcut yazar onaylasa da paylar %100 olmadan eser lisansa açılmaz
+    author_h = auth_headers(client, author.email, "YazarSifre123!")
+    terms_id = client.get(f"/api/works/{work_id}", headers=author_h).json()["current_terms"]["id"]
+    approve = client.post(
+        f"/api/works/{work_id}/terms/{terms_id}/decision",
+        headers=author_h,
+        json={"decision": "approved"},
+    )
+    assert approve.status_code == 200
+    assert approve.json()["status"] == "pending_approval"

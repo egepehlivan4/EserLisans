@@ -1,0 +1,5 @@
+**LOW** — [backend/tests/test_turkce_mesajlar.py](/Users/ege/Desktop/EserLisans/backend/tests/test_turkce_mesajlar.py:46): The AST scan can silently omit message content when it’s built through a call or other unsupported expression: `_message_parts` returns an empty string for those expressions. The count and known-message assertions only prove that *some* messages were found; they don’t ensure every message is inspectable. A future technical phrase in an expression such as `detail=format_error(...)` could therefore pass. Extend the scanner to flag unsupported message expressions for review, or explicitly evaluate supported message-building patterns.
+
+The new handler retains the exception status and supplied headers, so it does not appear to change status codes or drop headers such as `WWW-Authenticate` or `Retry-After`. Existing custom 401/429 messages also remain intact because only details equal to the standard HTTP phrase are translated. The CSV export applies escaping to every data cell and leaves numeric values unchanged; the changed frontend labels have no stale matches in the searched source.
+
+**PASS (no CRITICAL/HIGH)**

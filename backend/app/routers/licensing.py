@@ -1,16 +1,21 @@
 """Lisans talebi, çift onay, sözleşme kabulü, ödeme, gelir paylaşımı ve süre dolumu (Sprint 4)."""
 import calendar
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+import logging
 import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import get_current_user, require_roles
+from app.config import ayarlar
 from app.core.audit import get_client_ip, record_audit
 from app.core.email import send_transactional_email
+from app.core.turkce import ISTANBUL, REQUEST_STATUS_TR, format_date_tr
 from app.database import get_db
 from app.models.catalog import LicenseTerms, Work, WorkAuthor
 from app.models.enums import (
@@ -30,7 +35,6 @@ from app.models.licensing import License, LicenseRequest, RequestApproval
 from app.models.payments import Payment, RevenueShare
 from app.schemas.licensing import (
     ContractAcceptRequest,
-    ExpireLicensesResponse,
     LicenseRequestCreate,
     LicenseRequestDecisionInput,
     LicenseRequestResponse,
@@ -45,14 +49,18 @@ from app.schemas.licensing import (
 from app.services.payment_service import get_payment_adapter
 from app.services.revenue_service import calculate_revenue_shares
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Lisanslama ve Ödeme"])
 
 # Lisans durum makinesi (LisansDurumDiyagrami.png & license_requests_guard — BFR-16)
+DUPLICATE_REQUEST_MESSAGE = "Bu eser için sonuçlanmamış ya da aktif bir talebiniz zaten var."
+
 ALLOWED_STATUS_TRANSITIONS: dict[RequestStatus, set[RequestStatus]] = {
     RequestStatus.REQUESTED: {RequestStatus.AWAITING_APPROVAL, RequestStatus.REJECTED},
     RequestStatus.AWAITING_APPROVAL: {RequestStatus.APPROVED, RequestStatus.REJECTED},
     RequestStatus.APPROVED: {RequestStatus.AWAITING_PAYMENT, RequestStatus.ACTIVE},
-    RequestStatus.AWAITING_PAYMENT: {RequestStatus.ACTIVE},
+    # FR-4.8.3, BR-12: 7 gün içinde ödenmeyen talep zamanlanmış görevle "Süresi Doldu" olur
+    RequestStatus.AWAITING_PAYMENT: {RequestStatus.ACTIVE, RequestStatus.EXPIRED},
     RequestStatus.ACTIVE: {RequestStatus.EXPIRED},
     RequestStatus.EXPIRED: set(),
     RequestStatus.REJECTED: set(),
@@ -65,7 +73,10 @@ def transition_request_status(license_req: LicenseRequest, target: RequestStatus
     if target not in allowed:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Geçersiz lisans durum geçişi: {license_req.status.value} -> {target.value}",
+            detail=(
+                f"Talep “{REQUEST_STATUS_TR[license_req.status]}” durumundan "
+                f"“{REQUEST_STATUS_TR[target]}” durumuna geçirilemez."
+            ),
         )
     license_req.status = target
 
@@ -99,12 +110,25 @@ def _load_request(db: Session, request_id: int, *, lock: bool = False) -> Licens
             selectinload(LicenseRequest.terms),
             selectinload(LicenseRequest.licensee_user),
             selectinload(LicenseRequest.approvals),
-            selectinload(LicenseRequest.license),
+            selectinload(LicenseRequest.license).selectinload(License.usage_reports),
             selectinload(LicenseRequest.payments).selectinload(Payment.revenue_shares),
         )
         .execution_options(populate_existing=True)
     )
     return db.scalar(stmt)
+
+
+def _send_license_activated_email(to_email: str, work_title: str, lic: License) -> None:
+    """Tablo 35: lisans aktifleşti → eser başlığı ve lisans numarası (ücretli ve ücretsiz lisans)."""
+    send_transactional_email(
+        to_email=to_email,
+        subject=f"Lisansınız aktifleşti: {work_title}",
+        body=(
+            f"'{work_title}' eseri için lisansınız aktifleşti.\n"
+            f"Lisans numarası: {lic.license_number}\n"
+            f"Geçerlilik: {format_date_tr(lic.starts_on)} – {format_date_tr(lic.ends_on)}"
+        ),
+    )
 
 
 def _serialize_request(req: LicenseRequest) -> LicenseRequestResponse:
@@ -117,6 +141,7 @@ def _serialize_request(req: LicenseRequest) -> LicenseRequestResponse:
         fee_amount=req.terms.fee_amount if req.terms else None,
         currency=req.terms.currency if req.terms else "TRY",
         duration_months=req.terms.duration_months if req.terms else None,
+        permission_level=req.terms.permission_level if req.terms else None,
         licensee_user_id=req.licensee_user_id,
         licensee_org_id=req.licensee_org_id,
         intended_use=req.intended_use,
@@ -128,22 +153,23 @@ def _serialize_request(req: LicenseRequest) -> LicenseRequestResponse:
         approvals=[RequestApprovalResponse.model_validate(a) for a in req.approvals],
         license=LicenseResponse.model_validate(req.license) if req.license else None,
         payments=[PaymentResponse.model_validate(p) for p in req.payments],
+        # FR-4.9.4: talepler listesinde bildirilen kullanım raporu sayısı
+        usage_report_count=len(req.license.usage_reports) if req.license else 0,
     )
 
 
+REQUEST_NOT_FOUND = "Lisans talebi bulunamadı."
+
+
 def _ensure_request_visible(req: LicenseRequest, user: User) -> None:
-    if user.role == UserRole.ADMIN:
-        return
+    """FR-4.8.1, FR-4.8.4: Sistem Yöneticisi talep görmez; görünmeyen talep için 404 (varlık açığa vurulmaz)."""
     if user.role == UserRole.LICENSEE and req.licensee_user_id == user.id:
         return
     if user.role == UserRole.PUBLISHER_STAFF and req.work.publisher_org_id == user.organization_id:
         return
     if user.role == UserRole.AUTHOR and any(link.author_id == user.id for link in req.work.author_links):
         return
-    raise HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN,
-        detail="Bu lisans talebini görüntüleme yetkiniz bulunmamaktadır.",
-    )
+    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=REQUEST_NOT_FOUND)
 
 
 def _create_active_license(
@@ -192,7 +218,14 @@ def create_license_request(
     if work is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Eser bulunamadı.")
 
-    if work.status != WorkStatus.LICENSABLE:
+    publisher_active = db.scalar(
+        select(User.id).where(
+            User.organization_id == work.publisher_org_id,
+            User.role == UserRole.PUBLISHER_STAFF,
+            User.is_active.is_(True),
+        ).limit(1)
+    )
+    if work.status != WorkStatus.LICENSABLE or publisher_active is None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Bu eser şu anda lisanslanabilir durumda değildir.",
@@ -206,6 +239,17 @@ def create_license_request(
             status_code=status.HTTP_409_CONFLICT,
             detail="Eserin onaylı ve lisanslamaya açık bir koşul sürümü bulunmamaktadır.",
         )
+
+    # FR-4.6.3, BR-3: sonuçlanmamış ya da aktif talep varken yeni talep açılamaz
+    open_request_id = db.scalar(
+        select(LicenseRequest.id).where(
+            LicenseRequest.work_id == work.id,
+            LicenseRequest.licensee_user_id == licensee_user.id,
+            LicenseRequest.status.not_in([RequestStatus.EXPIRED, RequestStatus.REJECTED]),
+        ).limit(1)
+    )
+    if open_request_id is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=DUPLICATE_REQUEST_MESSAGE)
 
     # BFR-15: Ticari amaçlı talep, yalnızca akademik/ticari olmayan izinli eserde reddedilir
     if (
@@ -227,7 +271,12 @@ def create_license_request(
         status=RequestStatus.REQUESTED,
     )
     db.add(license_req)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        # Eşzamanlı iki talepte kısmi benzersiz indeks ikincisini durdurur (BR-3)
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=DUPLICATE_REQUEST_MESSAGE) from exc
 
     # Durum diyagramı: Talep Edildi --sistem doğrular--> Hak Sahipleri Onayı Bekleniyor
     transition_request_status(license_req, RequestStatus.AWAITING_APPROVAL)
@@ -249,18 +298,20 @@ def create_license_request(
     )
     db.commit()
 
-    # Hak sahiplerine bildirim (BFR-31)
+    # Tablo 35: eser başlığı, talep numarası ve talepler sayfasının bağlantısı (yazarlar ve yayınevi)
+    app_url = ayarlar().uygulama_adresi
+    recipients = [(link.author.email, f"{app_url}/author") for link in work.author_links]
     if work.publisher:
+        recipients.append((work.publisher.corporate_email, f"{app_url}/publisher"))
+    for to_email, page_url in recipients:
         send_transactional_email(
-            to_email=work.publisher.corporate_email,
-            subject=f"Yeni lisans talebi (#{license_req.id}): {work.title}",
-            body=f"'{work.title}' eseri için yeni bir lisans talebi oluşturuldu. Panelinizden değerlendirebilirsiniz.",
-        )
-    for link in work.author_links:
-        send_transactional_email(
-            to_email=link.author.email,
-            subject=f"Yeni lisans talebi (#{license_req.id}): {work.title}",
-            body=f"'{work.title}' eseri için yeni bir lisans talebi oluşturuldu. Panelinizden değerlendirebilirsiniz.",
+            to_email=to_email,
+            subject=f"Yeni lisans talebi #{license_req.id}: {work.title}",
+            body=(
+                f"'{work.title}' eseri için #{license_req.id} numaralı yeni bir lisans talebi oluşturuldu. "
+                "Talebi onaylayabilir ya da gerekçeyle reddedebilirsiniz.\n"
+                f"Talepler sayfası: {page_url}"
+            ),
         )
 
     loaded = _load_request(db, license_req.id)
@@ -275,14 +326,15 @@ def create_license_request(
 )
 def list_license_requests(
     req_status: RequestStatus | None = Query(default=None, alias="status"),
-    current_user: User = Depends(get_current_user),
+    # FR-4.8.1: Sistem Yöneticisine lisans talebi gösterilmez
+    current_user: User = Depends(require_roles(UserRole.LICENSEE, UserRole.PUBLISHER_STAFF, UserRole.AUTHOR)),
     db: Session = Depends(get_db),
 ) -> list[LicenseRequestResponse]:
     stmt = select(LicenseRequest).options(
         selectinload(LicenseRequest.work).selectinload(Work.author_links),
         selectinload(LicenseRequest.terms),
         selectinload(LicenseRequest.approvals),
-        selectinload(LicenseRequest.license),
+        selectinload(LicenseRequest.license).selectinload(License.usage_reports),
         selectinload(LicenseRequest.payments).selectinload(Payment.revenue_shares),
     )
 
@@ -341,23 +393,18 @@ def decide_license_request(
     if license_req is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lisans talebi bulunamadı.")
 
+    # Kullanıcının tarafını doğrula; hak sahibi olmayan talebin varlığını göremez (FR-4.8.4)
+    _ensure_request_visible(license_req, current_user)
+    party = ApprovalParty.AUTHOR if current_user.role == UserRole.AUTHOR else ApprovalParty.PUBLISHER
+
     if license_req.status != RequestStatus.AWAITING_APPROVAL:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Bu talep değerlendirme aşamasında değildir (mevcut durum: {license_req.status.value}).",
+            detail=(
+                "Bu talep değerlendirme aşamasında değildir "
+                f"(mevcut durum: {REQUEST_STATUS_TR[license_req.status]})."
+            ),
         )
-
-    # Kullanıcının tarafını doğrula
-    if current_user.role == UserRole.AUTHOR:
-        if not any(link.author_id == current_user.id for link in license_req.work.author_links):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Bu eserin yazarı değilsiniz.")
-        party = ApprovalParty.AUTHOR
-    else:
-        if license_req.work.publisher_org_id != current_user.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN, detail="Bu eserin yayınevi yetkilisi değilsiniz."
-            )
-        party = ApprovalParty.PUBLISHER
 
     # BFR-18: Tekrarlı onay/ret kontrolü
     if any(a.user_id == current_user.id for a in license_req.approvals):
@@ -417,13 +464,24 @@ def decide_license_request(
     )
     db.commit()
 
-    if license_req.status in (RequestStatus.APPROVED, RequestStatus.REJECTED):
+    # Tablo 35: onayda sözleşme bağlantısı, retta gerekçe
+    title = license_req.work.title
+    if license_req.status == RequestStatus.APPROVED:
         send_transactional_email(
             to_email=license_req.licensee_user.email,
-            subject=f"Lisans talebiniz sonuçlandı ({license_req.status.value})",
+            subject=f"Lisans talebiniz onaylandı: {title}",
             body=(
-                f"'{license_req.work.title}' eseri için #{license_req.id} numaralı talebiniz "
-                f"'{license_req.status.value}' durumuna geçti."
+                f"'{title}' eseri için #{license_req.id} numaralı lisans talebiniz hak sahiplerince onaylandı.\n"
+                f"Sözleşmeyi incelemek ve kabul etmek için: {ayarlar().uygulama_adresi}/buyer"
+            ),
+        )
+    elif license_req.status == RequestStatus.REJECTED:
+        send_transactional_email(
+            to_email=license_req.licensee_user.email,
+            subject=f"Lisans talebiniz reddedildi: {title}",
+            body=(
+                f"'{title}' eseri için #{license_req.id} numaralı lisans talebiniz reddedildi.\n"
+                f"Ret gerekçesi: {license_req.rejection_reason or '-'}"
             ),
         )
 
@@ -448,17 +506,16 @@ def accept_license_contract(
     if license_req is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lisans talebi bulunamadı.")
     if license_req.licensee_user_id != licensee_user.id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail="Bu lisans talebi size ait değildir."
-        )
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=REQUEST_NOT_FOUND)
 
     old_status = license_req.status.value
+    free_license: License | None = None
     fee = license_req.terms.fee_amount
 
     if fee == Decimal("0"):
         # karar_ve_kurallar.md: Ücretsiz lisansta ödeme kaydı açılmaz, doğrudan active olur
         transition_request_status(license_req, RequestStatus.ACTIVE)
-        lic = _create_active_license(
+        lic = free_license = _create_active_license(
             db,
             license_req=license_req,
             contract_template_version=payload.contract_template_version,
@@ -470,6 +527,7 @@ def accept_license_contract(
         }
     else:
         transition_request_status(license_req, RequestStatus.AWAITING_PAYMENT)
+        license_req.contract_accepted_at = datetime.now(timezone.utc)
         audit_new = {
             "status": license_req.status.value,
             "fee_amount": str(fee),
@@ -487,6 +545,9 @@ def accept_license_contract(
         ip_address=get_client_ip(request),
     )
     db.commit()
+
+    if free_license is not None:
+        _send_license_activated_email(licensee_user.email, license_req.work.title, free_license)
 
     loaded = _load_request(db, license_req.id)
     assert loaded is not None
@@ -509,9 +570,7 @@ def pay_license_request(
     if license_req is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lisans talebi bulunamadı.")
     if license_req.licensee_user_id != licensee_user.id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail="Bu lisans talebi size ait değildir."
-        )
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=REQUEST_NOT_FOUND)
 
     # BFR-24: İdempotency kontrolü — aynı anahtarla gelen ikinci istek tekrar işlenmez
     existing_payment = db.scalar(
@@ -524,7 +583,7 @@ def pay_license_request(
         if existing_payment.request_id != license_req.id:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail="Bu idempotency anahtarı başka bir lisans talebi için kullanılmıştır.",
+                detail="Bu ödeme isteği başka bir lisans talebi için kullanılmıştır.",
             )
         return PaymentAttemptResponse(
             payment=PaymentResponse.model_validate(existing_payment),
@@ -534,16 +593,32 @@ def pay_license_request(
         )
 
     if license_req.status != RequestStatus.AWAITING_PAYMENT:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Ödeme yapılabilmesi için talep 'awaiting_payment' durumunda olmalıdır (mevcut: {license_req.status.value}).",
-        )
+        # UC-12 A3
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Bu talep ödeme beklemiyor.")
 
     amount = license_req.terms.fee_amount
     if amount <= Decimal("0"):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Ücretsiz lisanslar için ödeme işlemi yapılmaz.",
+        )
+
+    # Pay dağılımı karttan çekmeden önce hesaplanır: yapılandırma bozuksa (örn. yazar payları
+    # toplamı %100 değil) kart hiç çekilmez.
+    try:
+        breakdown = calculate_revenue_shares(
+            total_amount=amount,
+            author_share_pct=license_req.terms.author_share_pct,
+            publisher_share_pct=license_req.terms.publisher_share_pct,
+            author_splits=[
+                (link.author_id, link.split_percent) for link in license_req.work.author_links
+            ],
+        )
+    except ValueError:
+        logger.error("Gelir payı hesaplanamadı: talep %s", license_req.id)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Eserin pay dağılımı geçersiz olduğu için ödeme alınamıyor. Yayınevi ile iletişime geçin.",
         )
 
     adapter = get_payment_adapter(payload.provider)
@@ -592,7 +667,8 @@ def pay_license_request(
             request_status=license_req.status,
             license=None,
             idempotent_replay=False,
-            error_message=charge_result.error_message,
+            # UC-12 A2: "Ödeme alınamadı" mesajı sağlayıcının gerekçesiyle
+            error_message=f"Ödeme alınamadı. {charge_result.error_message or ''}".strip(),
         )
 
     # BFR-23: Tek ACID veritabanı işleminde Payment + RevenueShare + License + Active geçişi
@@ -610,15 +686,6 @@ def pay_license_request(
         )
         db.add(succeeded_payment)
         db.flush()
-
-        breakdown = calculate_revenue_shares(
-            total_amount=amount,
-            author_share_pct=license_req.terms.author_share_pct,
-            publisher_share_pct=license_req.terms.publisher_share_pct,
-            author_splits=[
-                (link.author_id, link.split_percent) for link in license_req.work.author_links
-            ],
-        )
 
         # Platform komisyonu (%15)
         db.add(
@@ -689,11 +756,7 @@ def pay_license_request(
     )
     assert reloaded_payment is not None
 
-    send_transactional_email(
-        to_email=licensee_user.email,
-        subject=f"Lisansınız aktifleşti: {lic.license_number}",
-        body=f"'{license_req.work.title}' eseri için ödemeniz onaylandı. Lisans no: {lic.license_number}",
-    )
+    _send_license_activated_email(licensee_user.email, license_req.work.title, lic)
 
     return PaymentAttemptResponse(
         payment=PaymentResponse.model_validate(reloaded_payment),
@@ -709,12 +772,19 @@ def pay_license_request(
     summary="Yazar veya Yayınevi kendi gelir paylarını görüntüler (UC13 / SCRUM-91)",
 )
 def list_revenue_shares(
-    current_user: User = Depends(
-        require_roles(UserRole.AUTHOR, UserRole.PUBLISHER_STAFF, UserRole.ADMIN)
-    ),
+    # FR-4.7.12: Sistem Yöneticisine gelir payı gösterilmez
+    current_user: User = Depends(require_roles(UserRole.AUTHOR, UserRole.PUBLISHER_STAFF)),
     db: Session = Depends(get_db),
 ) -> RevenueSummaryResponse:
-    stmt = select(RevenueShare).order_by(RevenueShare.created_at.desc())
+    stmt = (
+        select(RevenueShare)
+        .options(
+            selectinload(RevenueShare.payment)
+            .selectinload(Payment.request)
+            .selectinload(LicenseRequest.work)
+        )
+        .order_by(RevenueShare.created_at.desc())
+    )
 
     if current_user.role == UserRole.AUTHOR:
         stmt = stmt.where(
@@ -732,43 +802,70 @@ def list_revenue_shares(
     return RevenueSummaryResponse(
         total_amount=total,
         count=len(rows),
-        items=[RevenueShareResponse.model_validate(r) for r in rows],
+        items=[_serialize_revenue_share(r) for r in rows],
     )
+
+
+def _serialize_revenue_share(share: RevenueShare) -> RevenueShareResponse:
+    item = RevenueShareResponse.model_validate(share)
+    work = share.payment.request.work
+    item.work_id = work.id
+    item.work_title = work.title
+    item.fee_amount = share.payment.amount
+    return item
+
+
+PAYMENT_TIMEOUT_DAYS = 7  # BR-12
+
+
+@dataclass(frozen=True)
+class DailyJobResult:
+    expired_count: int
+    reminded_count: int
+    payment_timeout_count: int
 
 
 def process_license_expirations(
     db: Session,
     *,
     as_of_date: date | None = None,
+    now: datetime | None = None,
     reminder_days: int = 30,
     actor_user_id: int | None = None,
     ip_address: str | None = None,
-) -> tuple[int, int]:
-    """Süresi dolan aktif lisansları 'expired' yapar ve bitişi yaklaşanlara hatırlatma yollar (BFR-19)."""
-    today = as_of_date or date.today()
+) -> DailyJobResult:
+    """Günlük görev (FR-4.8.3):
+    1. Bitiş tarihi geçmiş aktif lisansları "Süresi Doldu" yapar ve alıcıya bildirir.
+    2. Sözleşme kabulünden 7 gün geçmiş "Ödeme Bekleniyor" talepleri "Süresi Doldu" yapar (BR-12).
+    3. Bitişine 30 gün kalan aktif lisanslar için alıcıya bir kez hatırlatma gönderir.
+    Tek veritabanı işleminde yazar; e-postalar commit sonrasında gönderilir.
+    """
+    now = now or datetime.now(timezone.utc)
+    today = as_of_date or now.astimezone(ISTANBUL).date()
     reminder_cutoff = today + timedelta(days=reminder_days)
+    payment_deadline = now - timedelta(days=PAYMENT_TIMEOUT_DAYS)
+    app_url = ayarlar().uygulama_adresi
 
-    active_requests = list(
-        db.scalars(
-            select(LicenseRequest)
-            .where(LicenseRequest.status == RequestStatus.ACTIVE)
-            .options(
-                selectinload(LicenseRequest.license),
-                selectinload(LicenseRequest.licensee_user),
-                selectinload(LicenseRequest.work),
-            )
-            .execution_options(populate_existing=True)
-        ).all()
-    )
-
-    expired_count = 0
-    reminded_count = 0
+    expired_count = reminded_count = timeout_count = 0
     emails_to_send: list[tuple[str, str, str]] = []
 
+    active_requests = db.scalars(
+        select(LicenseRequest)
+        .where(LicenseRequest.status == RequestStatus.ACTIVE)
+        .options(
+            selectinload(LicenseRequest.license),
+            selectinload(LicenseRequest.licensee_user),
+            selectinload(LicenseRequest.work),
+        )
+        .with_for_update(of=LicenseRequest)
+        .execution_options(populate_existing=True)
+    ).all()
+
     for req in active_requests:
-        if req.license is None:
+        lic = req.license
+        if lic is None:
             continue
-        if req.license.ends_on < today:
+        if lic.ends_on < today:
             transition_request_status(req, RequestStatus.EXPIRED)
             record_audit(
                 db,
@@ -777,51 +874,71 @@ def process_license_expirations(
                 entity_type="license_request",
                 entity_id=req.id,
                 old_value={"status": RequestStatus.ACTIVE.value},
-                new_value={"status": RequestStatus.EXPIRED.value, "ends_on": str(req.license.ends_on)},
+                new_value={"status": RequestStatus.EXPIRED.value, "ends_on": str(lic.ends_on)},
                 ip_address=ip_address,
             )
             expired_count += 1
             emails_to_send.append(
                 (
                     req.licensee_user.email,
-                    f"Lisans süresi doldu: {req.license.license_number}",
-                    f"'{req.work.title}' eseri için lisansınızın süresi {req.license.ends_on} tarihinde dolmuştur.",
+                    f"Lisans süresi doldu: {req.work.title}",
+                    f"'{req.work.title}' eseri için {lic.license_number} numaralı lisansınızın süresi "
+                    f"{format_date_tr(lic.ends_on)} tarihinde dolmuştur. Lisanslar otomatik yenilenmez; "
+                    f"kullanıma devam etmek için yeni talep açabilirsiniz.\nTaleplerim: {app_url}/buyer",
                 )
             )
-        elif today <= req.license.ends_on <= reminder_cutoff:
+        elif lic.ends_on <= reminder_cutoff and lic.expiry_reminder_sent_at is None:
+            lic.expiry_reminder_sent_at = now
             reminded_count += 1
             emails_to_send.append(
                 (
                     req.licensee_user.email,
-                    f"Lisans bitiş hatırlatması: {req.license.license_number}",
-                    f"'{req.work.title}' eseri için lisansınız {req.license.ends_on} tarihinde sona erecektir.",
+                    f"Lisans bitiş hatırlatması: {req.work.title}",
+                    f"'{req.work.title}' eseri için {lic.license_number} numaralı lisansınız "
+                    f"{format_date_tr(lic.ends_on)} tarihinde sona erecektir.\nTaleplerim: {app_url}/buyer",
                 )
             )
 
-    if expired_count > 0:
-        db.commit()
+    overdue_payments = db.scalars(
+        select(LicenseRequest)
+        .where(
+            LicenseRequest.status == RequestStatus.AWAITING_PAYMENT,
+            LicenseRequest.contract_accepted_at.is_not(None),
+            LicenseRequest.contract_accepted_at < payment_deadline,
+        )
+        .options(selectinload(LicenseRequest.licensee_user), selectinload(LicenseRequest.work))
+        .with_for_update(of=LicenseRequest)
+        .execution_options(populate_existing=True)
+    ).all()
+
+    for req in overdue_payments:
+        transition_request_status(req, RequestStatus.EXPIRED)
+        record_audit(
+            db,
+            actor_user_id=actor_user_id,
+            action="license_request.payment_timeout",
+            entity_type="license_request",
+            entity_id=req.id,
+            old_value={"status": RequestStatus.AWAITING_PAYMENT.value},
+            new_value={"status": RequestStatus.EXPIRED.value, "reason": "7 gün içinde ödeme yapılmadı"},
+            ip_address=ip_address,
+        )
+        timeout_count += 1
+        emails_to_send.append(
+            (
+                req.licensee_user.email,
+                f"Ödeme süresi doldu: {req.work.title}",
+                f"'{req.work.title}' eseri için lisans talebinizin ödemesi sözleşme kabulünden itibaren "
+                f"{PAYMENT_TIMEOUT_DAYS} gün içinde yapılmadığından talep kapatıldı. "
+                f"Yeniden lisans almak için yeni talep açabilirsiniz.\nTaleplerim: {app_url}/buyer",
+            )
+        )
+
+    db.commit()
 
     for to_email, subject, body in emails_to_send:
         send_transactional_email(to_email=to_email, subject=subject, body=body)
 
-    return expired_count, reminded_count
-
-
-@router.post(
-    "/api/licenses/expire-overdue",
-    response_model=ExpireLicensesResponse,
-    summary="Süresi dolan aktif lisansları 'expired' durumuna geçirir ve hatırlatma yollar (BFR-19)",
-)
-def trigger_license_expirations(
-    request: Request,
-    as_of: date | None = Query(default=None),
-    admin_user: User = Depends(require_roles(UserRole.ADMIN)),
-    db: Session = Depends(get_db),
-) -> ExpireLicensesResponse:
-    expired_count, reminded_count = process_license_expirations(
-        db,
-        as_of_date=as_of,
-        actor_user_id=admin_user.id,
-        ip_address=get_client_ip(request),
+    return DailyJobResult(
+        expired_count=expired_count, reminded_count=reminded_count, payment_timeout_count=timeout_count
     )
-    return ExpireLicensesResponse(expired_count=expired_count, reminded_count=reminded_count)

@@ -1,4 +1,4 @@
-﻿"""Ortak pytest fixture'ları.
+"""Ortak pytest fixture'ları.
 
 - TEST_DATABASE_URL ortam değişkeni verilirse o PostgreSQL veritabanını kullanır.
 - Verilmezse (ör. GitHub Actions CI) in-memory SQLite ile tüm şemayı ayağa kaldırır.
@@ -6,11 +6,17 @@
 from collections.abc import Iterator
 from datetime import datetime, timezone
 import os
+from pathlib import Path
 import re
+import subprocess
+import sys
 
-from fastapi.testclient import TestClient
-import pytest
-from sqlalchemy import BigInteger, create_engine, event
+# Testlere özgü JWT anahtarı; uygulama ayarları okunmadan önce verilmelidir (kodda varsayılan yok).
+os.environ.setdefault("JWT_GIZLI_ANAHTAR", "yalnizca-testler-icin-jwt-anahtari-0123456789")
+
+from fastapi.testclient import TestClient  # noqa: E402
+import pytest  # noqa: E402
+from sqlalchemy import BigInteger, create_engine, event, text
 from sqlalchemy.dialects.postgresql import INET, JSONB
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session, sessionmaker
@@ -21,7 +27,7 @@ import app.models  # noqa: F401 — tüm modellerin Base.metadata'ya kaydı içi
 from app.core.security import hash_password, login_rate_limiter
 from app.database import Base, get_db
 from app.main import app as fastapi_app
-from app.models.enums import ApprovalStatus, OrganizationType, UserRole
+from app.models.enums import OrganizationType, UserRole
 from app.models.identity import Organization, User
 
 
@@ -59,11 +65,41 @@ def _compile_create_index_sqlite(element, compiler, **kw):
     return ddl
 
 
+TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
+
+# Yalnızca gerçek PostgreSQL'de anlamlı testler (tetikleyiciler, satır kilidi, kısmi benzersiz indeksler)
+postgres_only = pytest.mark.skipif(
+    not TEST_DATABASE_URL, reason="PostgreSQL'e özgü; TEST_DATABASE_URL ile çalıştırın"
+)
+
+
+@pytest.fixture(scope="session")
+def _pg_migrated() -> None:
+    """PostgreSQL modunda şemayı (tetikleyiciler dahil) Alembic ile kurar."""
+    if not TEST_DATABASE_URL:
+        return
+    backend_dir = Path(__file__).resolve().parents[1]
+    env = {**os.environ, "MIGRATION_DATABASE_URL": TEST_DATABASE_URL, "DATABASE_URL": TEST_DATABASE_URL}
+    subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"], cwd=backend_dir, env=env, check=True
+    )
+
+
+def _pg_truncate_all(engine) -> None:
+    """Her testten önce bütün tabloları boşaltır. audit_log/revenue_shares tetikleyicileri
+    TRUNCATE'i engellediği için yalnızca bu temizlikte replica modu kullanılır."""
+    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
+    with engine.begin() as conn:
+        conn.execute(text("SET LOCAL session_replication_role = replica"))
+        conn.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
+
+
 @pytest.fixture()
-def db_session() -> Iterator[Session]:
-    test_db_url = os.getenv("TEST_DATABASE_URL")
+def db_session(_pg_migrated: None) -> Iterator[Session]:
+    test_db_url = TEST_DATABASE_URL
     if test_db_url:
         engine = create_engine(test_db_url, pool_pre_ping=True)
+        _pg_truncate_all(engine)
     else:
         engine = create_engine(
             "sqlite+pysqlite:///:memory:",
@@ -77,7 +113,8 @@ def db_session() -> Iterator[Session]:
             cursor.execute("PRAGMA foreign_keys=ON")
             cursor.close()
 
-    Base.metadata.create_all(bind=engine)
+    if not test_db_url:
+        Base.metadata.create_all(bind=engine)
     TestingSessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     session = TestingSessionLocal()
     try:
@@ -94,7 +131,11 @@ def client(db_session: Session) -> Iterator[TestClient]:
     login_rate_limiter.clear_all()
 
     def _override_get_db() -> Iterator[Session]:
-        yield db_session
+        try:
+            yield db_session
+        except Exception:
+            db_session.rollback()  # uygulamadaki get_db ile aynı davranış (FR-4.13.3)
+            raise
 
     fastapi_app.dependency_overrides[get_db] = _override_get_db
     with TestClient(fastapi_app) as test_client:
@@ -134,8 +175,6 @@ def approved_publisher_user(db_session: Session) -> User:
         name="Gazi Yayınevi",
         tax_or_mersis_no="1234567890",
         corporate_email="info@gaziyayinevi.com",
-        approval_status=ApprovalStatus.APPROVED,
-        reviewed_at=now,
     )
     db_session.add(org)
     db_session.flush()

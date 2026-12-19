@@ -1,11 +1,11 @@
 import type {
   AiUsageType,
-  ApprovalStatus,
   DecimalValue,
   IntendedUse,
   PermissionLevel,
   RequestStatus,
   TermsStatus,
+  UserRole,
   WorkMetadataSource,
   WorkStatus,
 } from '../types';
@@ -76,21 +76,19 @@ export const REQUEST_STATUS_META: Record<
   { label: string; badge: string }
 > = {
   requested: { label: 'Talep Edildi', badge: 'badge-indigo' },
-  awaiting_approval: { label: 'Hak Sahipleri Onayı Bekliyor', badge: 'badge-amber' },
-  approved: { label: 'Onaylandı — Sözleşme Bekleniyor', badge: 'badge-indigo' },
+  awaiting_approval: { label: 'Hak Sahipleri Onayı Bekleniyor', badge: 'badge-amber' },
+  approved: { label: 'Onaylandı', badge: 'badge-indigo' },
   awaiting_payment: { label: 'Ödeme Bekleniyor', badge: 'badge-amber' },
-  active: { label: 'Aktif Lisans', badge: 'badge-sage' },
+  active: { label: 'Aktif', badge: 'badge-sage' },
   expired: { label: 'Süresi Doldu', badge: 'badge-slate' },
   rejected: { label: 'Reddedildi', badge: 'badge-rose' },
 };
 
-export const APPROVAL_STATUS_META: Record<
-  ApprovalStatus,
-  { label: string; badge: string }
-> = {
-  pending: { label: 'Onay Bekliyor', badge: 'badge-amber' },
-  approved: { label: 'Onaylı', badge: 'badge-sage' },
-  rejected: { label: 'Reddedildi', badge: 'badge-rose' },
+export const ROLE_LABELS: Record<UserRole, string> = {
+  publisher_staff: 'Yayınevi Yetkilisi',
+  author: 'Yazar',
+  licensee: 'Lisans Alıcısı',
+  admin: 'Sistem Yöneticisi',
 };
 
 export const INTENDED_USE_LABELS: Record<IntendedUse, string> = {

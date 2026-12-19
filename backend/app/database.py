@@ -31,9 +31,12 @@ OturumFabrikasi = sessionmaker(bind=engine, autoflush=False, expire_on_commit=Fa
 
 
 def get_db() -> Iterator[Session]:
-    """Her istek için bir oturum açar; istek bitince kapatır."""
+    """Her istek için bir oturum açar; hata olursa bütün değişiklikleri geri alır (FR-4.13.3)."""
     db = OturumFabrikasi()
     try:
         yield db
+    except Exception:
+        db.rollback()
+        raise
     finally:
         db.close()
