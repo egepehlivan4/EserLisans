@@ -41,24 +41,38 @@ async function fetchOrNetworkError(path: string, init: RequestInit): Promise<Res
   return response;
 }
 
-interface FastApiValidationItem {
-  loc?: (string | number)[];
-  msg?: string;
+// FR-4.13.1: arka uç doğrulama hatalarını Türkçe ve alan bazlı döndürür
+export interface FieldError {
+  field: string | null;
+  label: string | null;
+  message: string;
 }
 
-function extractErrorMessage(data: unknown, fallback: string): string {
-  if (typeof data === 'object' && data !== null && 'detail' in data) {
-    const detail = (data as { detail: unknown }).detail;
-    if (typeof detail === 'string') return detail;
-    if (Array.isArray(detail) && detail.length > 0) {
-      const first = detail[0] as FastApiValidationItem;
-      if (first?.msg) {
-        const field = first.loc ? first.loc[first.loc.length - 1] : '';
-        return field ? `${field}: ${first.msg}` : first.msg;
-      }
-    }
+export class ApiError extends Error {
+  status: number;
+  fieldErrors: FieldError[];
+
+  constructor(message: string, status: number, fieldErrors: FieldError[] = []) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.fieldErrors = fieldErrors;
   }
-  return fallback;
+}
+
+function toApiError(data: unknown, status: number): ApiError {
+  // UI-3: kullanıcıya teknik hata kodu gösterilmez
+  const fallback = 'Beklenmeyen bir hata oluştu. Lütfen yeniden deneyin.';
+  if (typeof data !== 'object' || data === null) return new ApiError(fallback, status);
+  const body = data as { detail?: unknown; errors?: unknown };
+  const fieldErrors = Array.isArray(body.errors) ? (body.errors as FieldError[]) : [];
+  if (fieldErrors.length > 0) {
+    // Her alanın mesajı ayrı satırda gösterilir (.error-box white-space: pre-line)
+    const unique = Array.from(new Set(fieldErrors.map((e) => e.message)));
+    return new ApiError(unique.join('\n'), status, fieldErrors);
+  }
+  if (typeof body.detail === 'string') return new ApiError(body.detail, status);
+  return new ApiError(fallback, status);
 }
 
 export async function apiFetch<T>(
@@ -103,9 +117,7 @@ export async function apiFetch<T>(
   }
 
   if (!response.ok) {
-    throw new Error(
-      extractErrorMessage(data, `Sunucu hatası (${response.status})`)
-    );
+    throw toApiError(data, response.status);
   }
 
   return data as T;
@@ -126,7 +138,7 @@ export async function downloadAuthenticatedFile(
     handleUnauthorized(Boolean(token));
   }
   if (!response.ok) {
-    throw new Error(`Dosya indirilemedi (${response.status})`);
+    throw new Error('Dosya indirilemedi. Lütfen yeniden deneyin.');
   }
 
   const blob = await response.blob();
