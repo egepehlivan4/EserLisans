@@ -211,7 +211,7 @@ export function AuthorPanel() {
     try {
       await downloadAuthenticatedFile(
         '/api/reports/licenses/export',
-        'yazar_lisans_raporu.csv'
+        'eserlisans-lisans-raporu.csv'
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'CSV indirilemedi.');
@@ -629,7 +629,7 @@ export function AuthorPanel() {
                 className="btn-primary"
                 onClick={handleExportCsv}
               >
-                CSV Olarak İndir
+                Lisans raporunu indir (CSV)
               </button>
             </div>
 

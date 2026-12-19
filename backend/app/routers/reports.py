@@ -1,5 +1,6 @@
 """Kullanım raporu (UC15), işlem geçmişi (UC16) ve lisans raporu dışa aktarma (UC17)."""
 import csv
+from datetime import datetime
 from decimal import Decimal
 import io
 
@@ -10,6 +11,13 @@ from sqlalchemy.orm import Session, selectinload
 from app.api.deps import get_current_user, require_roles
 from app.core.audit import get_client_ip, record_audit
 from app.core.email import send_transactional_email
+from app.core.turkce import (
+    INTENDED_USE_TR,
+    ISTANBUL,
+    PERMISSION_LEVEL_TR,
+    REQUEST_STATUS_TR,
+    format_date_tr,
+)
 from app.database import get_db
 from app.models.audit import AuditLog
 from app.models.catalog import Work, WorkAuthor
@@ -226,6 +234,11 @@ def _redact_commercial(value):
     return value
 
 
+def _licensee_name(req: LicenseRequest) -> str:
+    name = f"{req.licensee_user.first_name} {req.licensee_user.last_name}"
+    return f"{name} ({req.licensee_org.name})" if req.licensee_org else name
+
+
 def _build_license_report_rows(
     db: Session,
     *,
@@ -233,8 +246,10 @@ def _build_license_report_rows(
     req_status: RequestStatus | None = None,
 ) -> list[LicenseReportRow]:
     stmt = select(LicenseRequest).options(
-        selectinload(LicenseRequest.work).selectinload(Work.author_links),
+        selectinload(LicenseRequest.work).selectinload(Work.author_links).selectinload(WorkAuthor.author),
         selectinload(LicenseRequest.terms),
+        selectinload(LicenseRequest.licensee_user),
+        selectinload(LicenseRequest.licensee_org),
         selectinload(LicenseRequest.license).selectinload(License.usage_reports),
         selectinload(LicenseRequest.payments).selectinload(Payment.revenue_shares),
     )
@@ -287,6 +302,11 @@ def _build_license_report_rows(
                 license_number=req.license.license_number if req.license else None,
                 work_isbn=req.work.isbn,
                 work_title=req.work.title,
+                authors=", ".join(
+                    f"{link.author.first_name} {link.author.last_name}" for link in req.work.author_links
+                ),
+                licensee=_licensee_name(req),
+                permission_level=req.terms.permission_level,
                 status=req.status,
                 intended_use=req.intended_use,
                 fee_amount=req.terms.fee_amount,
@@ -318,6 +338,32 @@ def get_license_report(
     return _build_license_report_rows(db, current_user=current_user, req_status=req_status)
 
 
+CSV_HEADERS = [
+    "Talep No",
+    "Lisans No",
+    "ISBN",
+    "Eser",
+    "Yazar",
+    "Lisans Alıcısı",
+    "İzin Seviyesi",
+    "Kullanım Amacı",
+    "Lisans Bedeli",
+    "Para Birimi",
+    "Durum",
+    "Başlangıç",
+    "Bitiş",
+    "Pay Tutarı",
+    "Platform Komisyonu",
+    "Kullanım Raporu Sayısı",
+    "Oluşturulma Tarihi",
+]
+
+
+def _csv_decimal(value: Decimal) -> str:
+    """Excel (Türkçe) için ondalık ayırıcı virgül, binlik ayırıcı yok: 10000.5 → 10000,50."""
+    return f"{value:.2f}".replace(".", ",")
+
+
 @router.get(
     "/api/reports/licenses/export",
     summary="Lisans raporunu Excel uyumlu UTF-8 CSV dosyası olarak dışa aktarır (UC17 / SCRUM-69)",
@@ -332,26 +378,10 @@ def export_license_report_csv(
 ) -> Response:
     rows = _build_license_report_rows(db, current_user=current_user, req_status=req_status)
 
+    # FR-4.11.2 sütunları, FR-4.11.3 biçimi: UTF-8 BOM, ";" ayırıcı, ondalıkta virgül
     buffer = io.StringIO()
-    writer = csv.writer(buffer)
-    writer.writerow(
-        [
-            "request_id",
-            "license_number",
-            "work_isbn",
-            "work_title",
-            "status",
-            "intended_use",
-            "fee_amount",
-            "currency",
-            "starts_on",
-            "ends_on",
-            "my_revenue_share",
-            "platform_commission",
-            "usage_report_count",
-            "created_at",
-        ]
-    )
+    writer = csv.writer(buffer, delimiter=";", lineterminator="\r\n")
+    writer.writerow(CSV_HEADERS)
     for row in rows:
         writer.writerow(
             [
@@ -359,23 +389,27 @@ def export_license_report_csv(
                 row.license_number or "",
                 row.work_isbn,
                 row.work_title,
-                row.status.value,
-                row.intended_use.value,
-                f"{row.fee_amount:.2f}",
+                row.authors,
+                row.licensee,
+                PERMISSION_LEVEL_TR[row.permission_level] if row.permission_level else "",
+                INTENDED_USE_TR[row.intended_use],
+                _csv_decimal(row.fee_amount),
                 row.currency,
-                str(row.starts_on) if row.starts_on else "",
-                str(row.ends_on) if row.ends_on else "",
-                f"{row.my_revenue_share:.2f}",
-                f"{row.platform_commission:.2f}",
+                REQUEST_STATUS_TR[row.status],
+                format_date_tr(row.starts_on),
+                format_date_tr(row.ends_on),
+                _csv_decimal(row.my_revenue_share),
+                _csv_decimal(row.platform_commission),
                 row.usage_report_count,
-                row.created_at.isoformat(),
+                format_date_tr(row.created_at),
             ]
         )
 
     # UTF-8 BOM: Türkçe karakterlerin Microsoft Excel'de bozulmadan açılması için
     csv_bytes = ("\ufeff" + buffer.getvalue()).encode("utf-8")
+    filename = f"eserlisans-lisans-raporu-{datetime.now(ISTANBUL).date().isoformat()}.csv"
     return Response(
         content=csv_bytes,
         media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": 'attachment; filename="eserlisans_lisans_raporu.csv"'},
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )

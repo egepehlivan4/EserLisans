@@ -3,6 +3,8 @@ from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from zoneinfo import ZoneInfo
 
+from app.models.enums import IntendedUse, PermissionLevel, RequestStatus
+
 ISTANBUL = ZoneInfo("Europe/Istanbul")
 
 
@@ -31,3 +33,24 @@ def format_date_tr(value: date | datetime | None) -> str:
             value = value.astimezone(ISTANBUL)
         value = value.date()
     return value.strftime("%d.%m.%Y")
+
+
+# Ekranda ve CSV'de gösterilen Türkçe adlar (isterler Ek A, Şekil 13)
+REQUEST_STATUS_TR: dict[RequestStatus, str] = {
+    RequestStatus.REQUESTED: "Talep Edildi",
+    RequestStatus.AWAITING_APPROVAL: "Hak Sahipleri Onayı Bekleniyor",
+    RequestStatus.APPROVED: "Onaylandı",
+    RequestStatus.AWAITING_PAYMENT: "Ödeme Bekleniyor",
+    RequestStatus.ACTIVE: "Aktif",
+    RequestStatus.EXPIRED: "Süresi Doldu",
+    RequestStatus.REJECTED: "Reddedildi",
+}
+PERMISSION_LEVEL_TR: dict[PermissionLevel, str] = {
+    PermissionLevel.ACADEMIC_ONLY: "Yalnızca akademik / ticari olmayan",
+    PermissionLevel.COMMERCIAL_INCLUDED: "Ticari kullanım dahil",
+    PermissionLevel.UNAVAILABLE: "Kullanılamaz",
+}
+INTENDED_USE_TR: dict[IntendedUse, str] = {
+    IntendedUse.ACADEMIC_NONCOMMERCIAL: "Akademik / ticari olmayan",
+    IntendedUse.COMMERCIAL: "Ticari",
+}

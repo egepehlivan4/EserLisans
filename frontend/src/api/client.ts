@@ -141,11 +141,14 @@ export async function downloadAuthenticatedFile(
     throw new Error('Dosya indirilemedi. Lütfen yeniden deneyin.');
   }
 
+  // Sunucunun verdiği ad kullanılır (UC-17: eserlisans-lisans-raporu-YYYY-AA-GG.csv)
+  const disposition = response.headers.get('Content-Disposition') ?? '';
+  const serverName = /filename="([^"]+)"/.exec(disposition)?.[1];
   const blob = await response.blob();
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = filename;
+  link.download = serverName ?? filename;
   document.body.appendChild(link);
   link.click();
   link.remove();
