@@ -1,5 +1,6 @@
 """Kimlik doğrulama yardımcıları: Argon2, JWT, giriş hız sınırı ve Yazar Kodu."""
 from collections import defaultdict, deque
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 import secrets
 import time
@@ -51,12 +52,25 @@ def generate_author_code() -> str:
 
 
 class LoginRateLimiter:
-    """Belirli zaman penceresinde başarısız giriş denemelerini sınırlar (BFR-03)."""
+    """IP–e-posta çifti için giriş hız sınırı (FR-4.1.13).
 
-    def __init__(self, max_attempts: int = 5, window_seconds: int = 300) -> None:
+    5 dakika içinde 10 başarısız denemeden sonra çift 5 dakika boyunca engellenir.
+    Bellek içidir; tek uygulama süreciyle çalışan pilot için yeterlidir.
+    """
+
+    def __init__(
+        self,
+        max_attempts: int = 10,
+        window_seconds: int = 300,
+        block_seconds: int = 300,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self.max_attempts = max_attempts
         self.window_seconds = window_seconds
+        self.block_seconds = block_seconds
+        self._clock = clock
         self._attempts: dict[str, deque[float]] = defaultdict(deque)
+        self._blocked_until: dict[str, float] = {}
 
     def _prune(self, key: str, now: float) -> deque[float]:
         bucket = self._attempts[key]
@@ -66,20 +80,29 @@ class LoginRateLimiter:
         return bucket
 
     def is_limited(self, key: str) -> bool:
-        now = time.monotonic()
-        bucket = self._prune(key, now)
-        return len(bucket) >= self.max_attempts
+        until = self._blocked_until.get(key)
+        if until is None:
+            return False
+        if self._clock() < until:
+            return True
+        self._blocked_until.pop(key, None)
+        return False
 
     def record_failure(self, key: str) -> None:
-        now = time.monotonic()
+        now = self._clock()
         bucket = self._prune(key, now)
         bucket.append(now)
+        if len(bucket) >= self.max_attempts:
+            self._blocked_until[key] = now + self.block_seconds
+            bucket.clear()
 
     def reset(self, key: str) -> None:
         self._attempts.pop(key, None)
+        self._blocked_until.pop(key, None)
 
     def clear_all(self) -> None:
         self._attempts.clear()
+        self._blocked_until.clear()
 
 
-login_rate_limiter = LoginRateLimiter(max_attempts=5, window_seconds=300)
+login_rate_limiter = LoginRateLimiter()

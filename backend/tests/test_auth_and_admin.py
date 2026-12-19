@@ -74,24 +74,58 @@ def test_duplicate_email_and_missing_kvkk_rejected(client: TestClient):
 
 
 def test_login_rate_limit(client: TestClient):
-    client.post(
-        "/api/auth/register",
-        json={
-            "email": "limit@test.com",
-            "password": "DogruSifre123!",
-            "first_name": "Deneme",
-            "last_name": "Kullanıcı",
-            "role": "licensee",
-            "privacy_notice_accepted": True,
-        },
-    )
-    for _ in range(5):
+    """FR-4.1.13: aynı IP–e-posta için 5 dk içinde 10 başarısız denemeden sonra 429."""
+    for email in ("limit@test.com", "diger@test.com"):
+        client.post(
+            "/api/auth/register",
+            json={
+                "email": email,
+                "password": "DogruSifre123!",
+                "first_name": "Deneme",
+                "last_name": "Kullanıcı",
+                "role": "licensee",
+                "privacy_notice_accepted": True,
+            },
+        )
+    for _ in range(9):
         r = client.post("/api/auth/login", json={"email": "limit@test.com", "password": "yanlis"})
         assert r.status_code == 401
+    # 9 başarısızdan sonra doğru şifre hâlâ çalışır; başarılı giriş sayacı sıfırlar
+    assert client.post(
+        "/api/auth/login", json={"email": "limit@test.com", "password": "DogruSifre123!"}
+    ).status_code == 200
 
-    # 6. deneme 429 dönmeli (BFR-03)
-    r6 = client.post("/api/auth/login", json={"email": "limit@test.com", "password": "DogruSifre123!"})
-    assert r6.status_code == 429
+    for _ in range(10):
+        r = client.post("/api/auth/login", json={"email": "limit@test.com", "password": "yanlis"})
+        assert r.status_code == 401
+    # 11. istek, şifre doğru olsa da 429
+    r11 = client.post("/api/auth/login", json={"email": "limit@test.com", "password": "DogruSifre123!"})
+    assert r11.status_code == 429
+    # Başka e-posta aynı IP'den etkilenmez
+    assert client.post(
+        "/api/auth/login", json={"email": "diger@test.com", "password": "DogruSifre123!"}
+    ).status_code == 200
+
+
+def test_rate_limiter_blocks_for_five_minutes_then_releases():
+    """Engel 5 dakika sürer, sonra kalkar; pencere dışındaki eski denemeler sayılmaz."""
+    from app.core.security import LoginRateLimiter
+
+    now = [1000.0]
+    limiter = LoginRateLimiter(clock=lambda: now[0])
+    key = "1.2.3.4:a@b.com"
+    for _ in range(9):
+        limiter.record_failure(key)
+    now[0] += 301  # pencere doldu; eski 9 deneme düşer
+    limiter.record_failure(key)
+    assert not limiter.is_limited(key)
+    for _ in range(9):
+        limiter.record_failure(key)
+    assert limiter.is_limited(key)
+    now[0] += 299
+    assert limiter.is_limited(key)
+    now[0] += 2
+    assert not limiter.is_limited(key)
 
 
 def test_publisher_account_is_active_immediately_and_can_register_work(
