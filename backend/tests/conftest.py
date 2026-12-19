@@ -24,7 +24,7 @@ import app.models  # noqa: F401 — tüm modellerin Base.metadata'ya kaydı içi
 from app.core.security import hash_password, login_rate_limiter
 from app.database import Base, get_db
 from app.main import app as fastapi_app
-from app.models.enums import ApprovalStatus, OrganizationType, UserRole
+from app.models.enums import OrganizationType, UserRole
 from app.models.identity import Organization, User
 
 
@@ -163,8 +163,6 @@ def approved_publisher_user(db_session: Session) -> User:
         name="Gazi Yayınevi",
         tax_or_mersis_no="1234567890",
         corporate_email="info@gaziyayinevi.com",
-        approval_status=ApprovalStatus.APPROVED,
-        reviewed_at=now,
     )
     db_session.add(org)
     db_session.flush()

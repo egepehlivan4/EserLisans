@@ -1,7 +1,6 @@
 // --- ENUM'LAR ---
 export type UserRole = 'publisher_staff' | 'author' | 'licensee' | 'admin';
 export type OrganizationType = 'publisher' | 'licensee';
-export type ApprovalStatus = 'pending' | 'approved' | 'rejected';
 export type WorkMetadataSource =
   | 'local_catalog'
   | 'google_books'
@@ -61,9 +60,6 @@ export interface Organization {
   name: string;
   tax_or_mersis_no: string;
   corporate_email: string;
-  approval_status: ApprovalStatus;
-  reviewed_at: string | null;
-  rejection_reason: string | null;
   created_at: string;
 }
 
@@ -285,6 +281,17 @@ export interface RevenueSummaryResponse {
   total_amount: DecimalValue;
   count: number;
   items: RevenueShare[];
+}
+
+export interface AccountListItem {
+  id: number;
+  first_name: string;
+  last_name: string;
+  email: string;
+  role: UserRole;
+  organization_name: string | null;
+  tax_or_mersis_no: string | null;
+  is_active: boolean;
 }
 
 export interface ExpireLicensesResponse {

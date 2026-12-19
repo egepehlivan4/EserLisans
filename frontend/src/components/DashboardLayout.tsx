@@ -1,20 +1,15 @@
 import type { ReactNode } from 'react';
 import { useAuth } from '../context/AuthContext';
-import type { UserRole } from '../types';
-
-const ROLE_LABELS: Record<UserRole, string> = {
-  publisher_staff: 'Yayınevi Yetkilisi',
-  author: 'Yazar',
-  licensee: 'Lisans Alıcısı',
-  admin: 'Sistem Yöneticisi',
-};
+import { ROLE_LABELS } from '../utils/format';
 
 interface DashboardLayoutProps {
   title: string;
+  // UI-2: her sayfa bir başlık ve tek cümlelik açıklamayla başlar.
+  description?: string;
   children: ReactNode;
 }
 
-export function DashboardLayout({ title, children }: DashboardLayoutProps) {
+export function DashboardLayout({ title, description, children }: DashboardLayoutProps) {
   const { user, logout } = useAuth();
   const org = user?.organization;
 
@@ -28,31 +23,22 @@ export function DashboardLayout({ title, children }: DashboardLayoutProps) {
               {user ? `${user.first_name} ${user.last_name}` : ''}
             </strong>
             {org?.name ? ` (${org.name})` : ''}
+            {user?.author_code ? ` · Yazar ID: ${user.author_code}` : ''}
           </span>
           {user && <span className="role-badge">{ROLE_LABELS[user.role]}</span>}
           <button type="button" className="btn-secondary" onClick={logout}>
-            Çıkış Yap
+            Çıkış
           </button>
         </div>
       </header>
 
       <main className="dashboard-main">
-        <h1 style={{ marginBottom: '1rem', fontSize: '1.6rem' }}>{title}</h1>
-
-        {user?.role === 'publisher_staff' && org?.approval_status === 'pending' && (
-          <div className="info-box">
-            Yayınevi hesabınız henüz Sistem Yöneticisi tarafından onaylanmadı.
-            Onay sonrasında ISBN ile eser kaydedebilirsiniz.
-          </div>
+        <h1 style={{ marginBottom: description ? '0.25rem' : '1rem', fontSize: '1.6rem' }}>{title}</h1>
+        {description && (
+          <p className="muted-text" style={{ marginBottom: '1rem' }}>
+            {description}
+          </p>
         )}
-
-        {user?.role === 'publisher_staff' && org?.approval_status === 'rejected' && (
-          <div className="error-box" role="alert">
-            Yayınevi başvurunuz reddedildi.
-            {org.rejection_reason ? ` Gerekçe: ${org.rejection_reason}` : ''}
-          </div>
-        )}
-
         {children}
       </main>
     </div>

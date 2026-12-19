@@ -9,7 +9,6 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, CreatedAtMixin, TimestampMixin, enum_type, pk_column
 from app.models.enums import (
-    ApprovalStatus,
     InvitationStatus,
     OrganizationType,
     UserRole,
@@ -27,12 +26,6 @@ class Organization(TimestampMixin, Base):
     name: Mapped[str] = mapped_column(String(200))
     tax_or_mersis_no: Mapped[str] = mapped_column(String(20), unique=True)
     corporate_email: Mapped[str] = mapped_column(String(254))
-    approval_status: Mapped[ApprovalStatus] = mapped_column(
-        enum_type(ApprovalStatus, "approval_status"),
-        server_default=ApprovalStatus.PENDING.value,
-    )
-    reviewed_at: Mapped[datetime | None]
-    rejection_reason: Mapped[str | None]
 
     users: Mapped[list[User]] = relationship(back_populates="organization")
     works: Mapped[list[Work]] = relationship(back_populates="publisher")

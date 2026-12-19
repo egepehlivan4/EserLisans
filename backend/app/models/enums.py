@@ -13,12 +13,6 @@ class OrganizationType(StrEnum):
     LICENSEE = "licensee"
 
 
-class ApprovalStatus(StrEnum):
-    PENDING = "pending"
-    APPROVED = "approved"
-    REJECTED = "rejected"
-
-
 class CatalogSource(StrEnum):
     SEED = "seed"
     GOOGLE_BOOKS = "google_books"

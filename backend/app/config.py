@@ -24,6 +24,8 @@ class Ayarlar(BaseSettings):
     smtp_kullanici: str = ""
     smtp_sifre: str = ""
     eposta_gonderen: str = "EserLisans <bildirim@eserlisans.local>"
+    # Askıya alma e-postalarında gösterilen destek adresi (Tablo 35)
+    destek_adresi: str = "destek@eserlisans.local"
     # Davet bağlantılarında kullanılan ön yüz adresi
     uygulama_adresi: str = "http://localhost:5173"
 

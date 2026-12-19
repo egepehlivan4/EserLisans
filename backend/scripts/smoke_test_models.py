@@ -25,7 +25,6 @@ from app.models.enums import (
     AiUsageType,
     ApprovalDecision,
     ApprovalParty,
-    ApprovalStatus,
     IntendedUse,
     OrganizationType,
     PaymentFailureReason,
@@ -79,7 +78,6 @@ def main() -> None:
             name="Test Yayinevi",
             tax_or_mersis_no="1111111111",
             corporate_email="info@yayinevi.example",
-            approval_status=ApprovalStatus.APPROVED,
         )
         pub_user = new_user("yetkili@yayinevi.example", UserRole.PUBLISHER_STAFF, org=pub_org)
         author = new_user("yazar@example.org", UserRole.AUTHOR, author_code="YZR-999901")

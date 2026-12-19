@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { DashboardLayout } from '../components/DashboardLayout';
 import { AuditLogSection } from '../components/AuditLogSection';
-import { useAuth } from '../context/AuthContext';
 import { apiFetch, downloadAuthenticatedFile } from '../api/client';
 import type {
   AuthorLookupResponse,
@@ -36,8 +35,6 @@ interface AuthorRowForm {
 }
 
 export function PublisherPanel() {
-  const { user } = useAuth();
-  const isApprovedOrg = user?.organization?.approval_status === 'approved';
 
   const [activeTab, setActiveTab] = useState<PublisherTab>('works');
   const [works, setWorks] = useState<Work[]>([]);
@@ -455,11 +452,6 @@ export function PublisherPanel() {
               ISBN ile künyeyi otomatik çekin, yazar(lar)ı bağlayın ve ilk lisans koşul teklifini oluşturun.
             </p>
 
-            {!isApprovedOrg ? (
-              <div className="empty-state">
-                Eser kaydı yapabilmek için yayınevi kurumunuzun Sistem Yöneticisi tarafından onaylanması gerekir.
-              </div>
-            ) : (
               <form onSubmit={handleCreateWork}>
                 <div className="form-grid">
                   <div className="form-group">
@@ -749,7 +741,6 @@ export function PublisherPanel() {
                     : 'Eseri Kaydet ve Yazar Onayına Gönder'}
                 </button>
               </form>
-            )}
           </section>
 
           <section className="card">
@@ -852,7 +843,6 @@ export function PublisherPanel() {
                               <button
                                 type="button"
                                 className="btn-soft"
-                                disabled={!isApprovedOrg}
                                 onClick={() => openTermsModal(w)}
                               >
                                 Koşul Güncelle
@@ -860,7 +850,6 @@ export function PublisherPanel() {
                               <button
                                 type="button"
                                 className="btn-secondary"
-                                disabled={!isApprovedOrg}
                                 onClick={() => {
                                   setInviteModalWork(w);
                                   setInviteEmail('');

@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
-from app.models.enums import ApprovalStatus, OrganizationType, UserRole
+from app.models.enums import OrganizationType, UserRole
 
 
 class OrganizationCreate(BaseModel):
@@ -21,9 +21,6 @@ class OrganizationResponse(BaseModel):
     name: str
     tax_or_mersis_no: str
     corporate_email: str
-    approval_status: ApprovalStatus
-    reviewed_at: datetime | None = None
-    rejection_reason: str | None = None
     created_at: datetime
 
 
@@ -78,12 +75,20 @@ class TokenResponse(BaseModel):
     user: UserResponse
 
 
-class OrganizationReviewRequest(BaseModel):
-    decision: Literal[ApprovalStatus.APPROVED, ApprovalStatus.REJECTED]
-    rejection_reason: str | None = Field(default=None, max_length=500)
+class AccountListItem(BaseModel):
+    """Sistem Yöneticisinin hesap listesi satırı (FR-4.1.14): eser/talep/ödeme/gelir bilgisi yok."""
 
-    @model_validator(mode="after")
-    def validate_rejection_reason(self) -> "OrganizationReviewRequest":
-        if self.decision == ApprovalStatus.REJECTED and not (self.rejection_reason or "").strip():
-            raise ValueError("Reddetme işleminde gerekçe belirtilmesi zorunludur.")
-        return self
+    id: int
+    first_name: str
+    last_name: str
+    email: str
+    role: UserRole
+    organization_name: str | None = None
+    tax_or_mersis_no: str | None = None
+    is_active: bool
+
+
+class AccountStatusChangeRequest(BaseModel):
+    """Askıya alma / yeniden açma gerekçesi (FR-4.1.15). Boşluk kontrolü uç noktada yapılır."""
+
+    reason: str = Field(default="", max_length=1000)

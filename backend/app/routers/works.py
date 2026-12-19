@@ -1,4 +1,4 @@
-﻿"""Eser yönetimi, hibrit ISBN, yazar daveti, teklif-onay ve arama uçları (Sprint 3)."""
+"""Eser yönetimi, hibrit ISBN, yazar daveti, teklif-onay ve arama uçları (Sprint 3)."""
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import hashlib
@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
-from app.api.deps import get_current_user, require_approved_publisher, require_roles
+from app.api.deps import get_current_user, require_publisher, require_roles
 from app.config import ayarlar
 from app.core.audit import get_client_ip, record_audit
 from app.core.email import send_transactional_email
@@ -164,7 +164,7 @@ def _ensure_work_visible(work: Work, user: User) -> None:
 )
 def lookup_isbn(
     isbn: str,
-    _: User = Depends(require_approved_publisher),
+    _: User = Depends(require_publisher),
     db: Session = Depends(get_db),
 ) -> IsbnLookupResponse:
     try:
@@ -193,7 +193,7 @@ def lookup_isbn(
 def lookup_author(
     author_code: str | None = Query(default=None),
     email: str | None = Query(default=None),
-    _: User = Depends(require_approved_publisher),
+    _: User = Depends(require_publisher),
     db: Session = Depends(get_db),
 ) -> AuthorLookupResponse:
     if not author_code and not email:
@@ -232,7 +232,7 @@ def lookup_author(
 def create_work(
     payload: WorkCreateRequest,
     request: Request,
-    publisher_user: User = Depends(require_approved_publisher),
+    publisher_user: User = Depends(require_publisher),
     db: Session = Depends(get_db),
 ) -> WorkResponse:
     try:
@@ -512,7 +512,7 @@ def propose_new_terms(
     work_id: int,
     payload: TermsProposalInput,
     request: Request,
-    publisher_user: User = Depends(require_approved_publisher),
+    publisher_user: User = Depends(require_publisher),
     db: Session = Depends(get_db),
 ) -> WorkResponse:
     work = _load_work(db, work_id)
@@ -780,7 +780,7 @@ def invite_author_to_work(
     work_id: int,
     payload: AuthorInviteRequest,
     request: Request,
-    publisher_user: User = Depends(require_approved_publisher),
+    publisher_user: User = Depends(require_publisher),
     db: Session = Depends(get_db),
 ) -> Invitation:
     work = _load_work(db, work_id)

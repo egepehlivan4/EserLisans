@@ -1,11 +1,11 @@
 import type {
   AiUsageType,
-  ApprovalStatus,
   DecimalValue,
   IntendedUse,
   PermissionLevel,
   RequestStatus,
   TermsStatus,
+  UserRole,
   WorkMetadataSource,
   WorkStatus,
 } from '../types';
@@ -84,13 +84,11 @@ export const REQUEST_STATUS_META: Record<
   rejected: { label: 'Reddedildi', badge: 'badge-rose' },
 };
 
-export const APPROVAL_STATUS_META: Record<
-  ApprovalStatus,
-  { label: string; badge: string }
-> = {
-  pending: { label: 'Onay Bekliyor', badge: 'badge-amber' },
-  approved: { label: 'Onaylı', badge: 'badge-sage' },
-  rejected: { label: 'Reddedildi', badge: 'badge-rose' },
+export const ROLE_LABELS: Record<UserRole, string> = {
+  publisher_staff: 'Yayınevi Yetkilisi',
+  author: 'Yazar',
+  licensee: 'Lisans Alıcısı',
+  admin: 'Sistem Yöneticisi',
 };
 
 export const INTENDED_USE_LABELS: Record<IntendedUse, string> = {
