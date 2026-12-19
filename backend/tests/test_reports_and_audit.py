@@ -2,6 +2,7 @@
 import csv
 from datetime import date, timedelta
 import io
+import re
 
 from fastapi.testclient import TestClient
 import pytest
@@ -168,12 +169,31 @@ def test_license_report_csv_export_and_audit_logs(
     author_csv_resp = client.get("/api/reports/licenses/export", headers=auth_h)
     assert author_csv_resp.status_code == 200
     assert "text/csv" in author_csv_resp.headers["content-type"]
+    # FR-4.11.3: UTF-8 BOM, ";" ayırıcı, ondalıkta virgül; UC-17 dosya adı
+    assert author_csv_resp.content.startswith(b"\xef\xbb\xbf")
+    assert re.search(
+        r'filename="eserlisans-lisans-raporu-\d{4}-\d{2}-\d{2}\.csv"',
+        author_csv_resp.headers["content-disposition"],
+    )
     text_body = author_csv_resp.content.decode("utf-8-sig")
-    parsed_author = list(csv.DictReader(io.StringIO(text_body)))
+    parsed_author = list(csv.DictReader(io.StringIO(text_body), delimiter=";"))
+    # FR-4.11.2: sütunlar ve sırası
+    assert list(parsed_author[0].keys()) == [
+        "Talep No", "Lisans No", "ISBN", "Eser", "Yazar", "Lisans Alıcısı", "İzin Seviyesi",
+        "Kullanım Amacı", "Lisans Bedeli", "Para Birimi", "Durum", "Başlangıç", "Bitiş",
+        "Pay Tutarı", "Platform Komisyonu", "Kullanım Raporu Sayısı", "Oluşturulma Tarihi",
+    ]
     assert len(parsed_author) == 1
-    assert parsed_author[0]["my_revenue_share"] == "5100.00"
-    assert parsed_author[0]["platform_commission"] == "1500.00"
-    assert parsed_author[0]["usage_report_count"] == "1"
+    row = parsed_author[0]
+    assert row["Pay Tutarı"] == "5100,00"
+    assert row["Platform Komisyonu"] == "1500,00"
+    assert row["Lisans Bedeli"] == "10000,00"
+    assert row["Kullanım Raporu Sayısı"] == "1"
+    assert row["Yazar"] == "Ayşe Bilgin"
+    assert row["Lisans Alıcısı"] == "Emre Araştırmacı"
+    assert row["İzin Seviyesi"] == "Ticari kullanım dahil"
+    assert row["Durum"] == "Aktif"
+    assert re.fullmatch(r"\d{2}\.\d{2}\.\d{4}", row["Başlangıç"])
 
     # Yayınevi JSON ve CSV raporu
     pub_json = client.get("/api/reports/licenses", headers=pub_h)
@@ -316,3 +336,15 @@ def test_pg_audit_log_is_append_only_at_database_level(
         db_session.execute(text(statement))
     db_session.rollback()
     assert db_session.execute(text("SELECT count(*) FROM audit_log")).scalar() == before
+
+
+
+def test_csv_with_no_requests_has_only_header(client: TestClient, approved_publisher_user: User):
+    """UC-17 A1: talep yoksa dosya yalnızca başlık satırını içerir."""
+    pub_h = auth_headers(client, approved_publisher_user.email, "Yayinevi123!")
+    resp = client.get("/api/reports/licenses/export", headers=pub_h)
+    assert resp.status_code == 200
+    lines = resp.content.decode("utf-8-sig").splitlines()
+    assert lines == ["Talep No;Lisans No;ISBN;Eser;Yazar;Lisans Alıcısı;İzin Seviyesi;Kullanım Amacı;"
+                     "Lisans Bedeli;Para Birimi;Durum;Başlangıç;Bitiş;Pay Tutarı;Platform Komisyonu;"
+                     "Kullanım Raporu Sayısı;Oluşturulma Tarihi"]

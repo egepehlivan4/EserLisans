@@ -5,7 +5,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.models.enums import AiUsageType, IntendedUse, RequestStatus
+from app.models.enums import AiUsageType, IntendedUse, PermissionLevel, RequestStatus
 
 
 class UsageReportCreate(BaseModel):
@@ -64,6 +64,10 @@ class LicenseReportRow(BaseModel):
     license_number: str | None = None
     work_isbn: str
     work_title: str
+    # FR-4.11.2: yazar(lar), lisans alıcısı ve izin seviyesi
+    authors: str = ""
+    licensee: str = ""
+    permission_level: PermissionLevel | None = None
     status: RequestStatus
     intended_use: IntendedUse
     fee_amount: Decimal
