@@ -27,7 +27,7 @@ OPENAPI_TAGS = [
     },
     {
         "name": "Sistem Yönetimi",
-        "description": "Yayınevi hesaplarının belge yüklemeden kurum metin bilgileriyle onay/ret süreci (UC3).",
+        "description": "Hesap listesi ve sorunlu hesabın gerekçeyle askıya alınması / yeniden açılması (UC-03).",
     },
     {
         "name": "Eser Yönetimi",

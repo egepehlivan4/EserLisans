@@ -214,7 +214,8 @@ def test_openapi_documentation_endpoints(client: TestClient):
     for required_path in (
         "/api/auth/register",
         "/api/auth/login",
-        "/api/admin/publishers/{org_id}/review",
+        "/api/admin/accounts",
+        "/api/admin/accounts/{user_id}/suspend",
         "/api/works",
         "/api/works/isbn/{isbn}",
         "/api/license-requests",

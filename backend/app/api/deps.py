@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core.security import decode_access_token
 from app.database import get_db
-from app.models.enums import ApprovalStatus, UserRole
+from app.models.enums import UserRole
 from app.models.identity import User
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -54,14 +54,16 @@ def require_roles(*allowed_roles: UserRole) -> Callable[..., User]:
     return _checker
 
 
-def require_approved_publisher(
+def require_publisher(
     current_user: User = Depends(require_roles(UserRole.PUBLISHER_STAFF)),
 ) -> User:
-    """Onaylanmamış yayınevlerinin eser kaydetmesini engeller (BFR-05)."""
-    org = current_user.organization
-    if org is None or org.approval_status != ApprovalStatus.APPROVED:
+    """Yalnızca bir yayınevi kurumuna bağlı, askıda olmayan Yayınevi Yetkilisi (FR-4.2.11).
+
+    Askı denetimi get_current_user içinde yapılır; hesaplar kayıtla aktif açılır (FR-4.1.6).
+    """
+    if current_user.organization is None:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Yayınevi hesabınız henüz Sistem Yöneticisi tarafından onaylanmadı.",
+            detail="Hesabınız bir yayınevi kurumuna bağlı değil.",
         )
     return current_user
