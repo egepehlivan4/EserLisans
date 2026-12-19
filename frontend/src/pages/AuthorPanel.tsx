@@ -707,28 +707,28 @@ export function AuthorPanel() {
             <h2>Ödeme Bazlı Yazar Paylarım</h2>
             {!revenue || revenue.items.length === 0 ? (
               <div className="empty-state">
-                Henüz tahakkuk etmiş gelir payınız yok.
+                Henüz gelir payınız yok.
               </div>
             ) : (
               <div className="table-wrap">
                 <table className="data-table">
                   <thead>
                     <tr>
-                      <th>Ödeme #</th>
-                      <th>Efektif Oran</th>
-                      <th>Tutar</th>
                       <th>Tarih</th>
+                      <th>Eser</th>
+                      <th>Lisans Bedeli</th>
+                      <th>Pay Tutarı</th>
                     </tr>
                   </thead>
                   <tbody>
                     {revenue.items.map((item) => (
                       <tr key={item.id}>
-                        <td>#{item.payment_id}</td>
-                        <td>%{item.share_percent}</td>
+                        <td>{formatDateTime(item.created_at)}</td>
+                        <td>{item.work_title ?? '—'}</td>
+                        <td>{item.fee_amount !== null ? formatMoney(item.fee_amount) : '—'}</td>
                         <td>
                           <strong>{formatMoney(item.amount)}</strong>
                         </td>
-                        <td>{formatDateTime(item.created_at)}</td>
                       </tr>
                     ))}
                   </tbody>

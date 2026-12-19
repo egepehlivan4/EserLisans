@@ -233,6 +233,9 @@ export interface RevenueShare {
   share_percent: DecimalValue;
   amount: DecimalValue;
   created_at: string;
+  work_id: number | null;
+  work_title: string | null;
+  fee_amount: DecimalValue | null;
 }
 
 export interface Payment {
@@ -267,6 +270,7 @@ export interface LicenseRequest {
   fee_amount: DecimalValue | null;
   currency: string;
   duration_months: number | null;
+  permission_level: PermissionLevel | null;
   licensee_user_id: number;
   licensee_org_id: number | null;
   intended_use: IntendedUse;
