@@ -9,7 +9,7 @@ export function LoginPage() {
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  const { login } = useAuth();
+  const { login, sessionExpired } = useAuth();
   const navigate = useNavigate();
 
   const handleSubmit = async (e: FormEvent) => {
@@ -34,6 +34,12 @@ export function LoginPage() {
         <p className="subtitle">
           ISBN Tabanlı Yapay Zekâ Eğitim Lisanslama Platformu
         </p>
+
+        {sessionExpired && !error && (
+          <div className="info-box" role="status">
+            Oturumunuzun süresi doldu. Devam etmek için yeniden giriş yapın.
+          </div>
+        )}
 
         {error && (
           <div className="error-box" role="alert">
