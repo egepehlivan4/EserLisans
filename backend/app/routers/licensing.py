@@ -120,6 +120,7 @@ def _serialize_request(req: LicenseRequest) -> LicenseRequestResponse:
         fee_amount=req.terms.fee_amount if req.terms else None,
         currency=req.terms.currency if req.terms else "TRY",
         duration_months=req.terms.duration_months if req.terms else None,
+        permission_level=req.terms.permission_level if req.terms else None,
         licensee_user_id=req.licensee_user_id,
         licensee_org_id=req.licensee_org_id,
         intended_use=req.intended_use,
@@ -560,10 +561,8 @@ def pay_license_request(
         )
 
     if license_req.status != RequestStatus.AWAITING_PAYMENT:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Ödeme yapılabilmesi için talep 'awaiting_payment' durumunda olmalıdır (mevcut: {license_req.status.value}).",
-        )
+        # UC-12 A3
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Bu talep ödeme beklemiyor.")
 
     amount = license_req.terms.fee_amount
     if amount <= Decimal("0"):
@@ -618,7 +617,8 @@ def pay_license_request(
             request_status=license_req.status,
             license=None,
             idempotent_replay=False,
-            error_message=charge_result.error_message,
+            # UC-12 A2: "Ödeme alınamadı" mesajı sağlayıcının gerekçesiyle
+            error_message=f"Ödeme alınamadı. {charge_result.error_message or ''}".strip(),
         )
 
     # BFR-23: Tek ACID veritabanı işleminde Payment + RevenueShare + License + Active geçişi
@@ -735,12 +735,19 @@ def pay_license_request(
     summary="Yazar veya Yayınevi kendi gelir paylarını görüntüler (UC13 / SCRUM-91)",
 )
 def list_revenue_shares(
-    current_user: User = Depends(
-        require_roles(UserRole.AUTHOR, UserRole.PUBLISHER_STAFF, UserRole.ADMIN)
-    ),
+    # FR-4.7.12: Sistem Yöneticisine gelir payı gösterilmez
+    current_user: User = Depends(require_roles(UserRole.AUTHOR, UserRole.PUBLISHER_STAFF)),
     db: Session = Depends(get_db),
 ) -> RevenueSummaryResponse:
-    stmt = select(RevenueShare).order_by(RevenueShare.created_at.desc())
+    stmt = (
+        select(RevenueShare)
+        .options(
+            selectinload(RevenueShare.payment)
+            .selectinload(Payment.request)
+            .selectinload(LicenseRequest.work)
+        )
+        .order_by(RevenueShare.created_at.desc())
+    )
 
     if current_user.role == UserRole.AUTHOR:
         stmt = stmt.where(
@@ -758,8 +765,17 @@ def list_revenue_shares(
     return RevenueSummaryResponse(
         total_amount=total,
         count=len(rows),
-        items=[RevenueShareResponse.model_validate(r) for r in rows],
+        items=[_serialize_revenue_share(r) for r in rows],
     )
+
+
+def _serialize_revenue_share(share: RevenueShare) -> RevenueShareResponse:
+    item = RevenueShareResponse.model_validate(share)
+    work = share.payment.request.work
+    item.work_id = work.id
+    item.work_title = work.title
+    item.fee_amount = share.payment.amount
+    return item
 
 
 def process_license_expirations(

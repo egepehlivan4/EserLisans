@@ -251,6 +251,21 @@ def test_paid_license_end_to_end_failures_idempotency_and_expiration(
     assert d2.status_code == 200
     assert d2.json()["status"] == "approved"
 
+    # UC-12 A3: sözleşme kabul edilmeden ödeme reddedilir
+    early_pay = client.post(
+        f"/api/license-requests/{req_id}/pay",
+        headers=lic_h,
+        json={"provider": "internal_simulation", "idempotency_key": "key-early-00001", "simulation_scenario": "success"},
+    )
+    assert early_pay.status_code == 409
+    assert early_pay.json()["detail"] == "Bu talep ödeme beklemiyor."
+
+    # FR-4.7.1: sözleşme ekranı için hak, izin seviyesi, süre ve bedel talepte bulunur
+    contract_view = client.get(f"/api/license-requests/{req_id}", headers=lic_h).json()
+    assert contract_view["permission_level"] == "academic_only"
+    assert contract_view["fee_amount"] == "10000.00"
+    assert contract_view["duration_months"] == 12
+
     # Sözleşme kabulü -> ücretli olduğu için awaiting_payment (SCRUM-51)
     acc = client.post(
         f"/api/license-requests/{req_id}/accept-contract",
@@ -277,6 +292,7 @@ def test_paid_license_end_to_end_failures_idempotency_and_expiration(
         assert body["payment"]["failure_reason"] == scenario
         assert body["request_status"] == "awaiting_payment"
         assert body["license"] is None
+        assert body["error_message"].startswith("Ödeme alınamadı.")
 
     # Başarılı ödeme (iyzico_sandbox adaptörü ile — BFR-21, BFR-23)
     pay_ok = client.post(
@@ -313,10 +329,18 @@ def test_paid_license_end_to_end_failures_idempotency_and_expiration(
     author_rev = client.get("/api/revenue-shares", headers=auth_h)
     assert author_rev.status_code == 200
     assert Decimal(author_rev.json()["total_amount"]) == Decimal("5100.00")
+    item = author_rev.json()["items"][0]
+    assert item["work_id"] == work_id
+    assert item["work_title"] == "Türkçe Büyük Dil Modelleri"
+    assert item["fee_amount"] == "10000.00"
 
     pub_rev = client.get("/api/revenue-shares", headers=pub_h)
     assert pub_rev.status_code == 200
     assert Decimal(pub_rev.json()["total_amount"]) == Decimal("3400.00")
+
+    # FR-4.7.12: Sistem Yöneticisi gelir payı göremez
+    admin_rev = client.get("/api/revenue-shares", headers=auth_headers(client, admin_user.email, "AdminSifre123!"))
+    assert admin_rev.status_code == 403
 
     # BFR-19: Bitiş tarihinden sonra lisans otomatik expired olur
     admin_h = auth_headers(client, admin_user.email, "AdminSifre123!")

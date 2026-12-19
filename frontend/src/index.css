@@ -609,3 +609,17 @@ button:disabled {
   margin-bottom: 0.5rem;
   flex-wrap: wrap;
 }
+/* FR-4.7.1: sözleşme koşulları listesi */
+.contract-terms {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.35rem 1rem;
+  margin: 1rem 0;
+  font-size: 0.9rem;
+}
+.contract-terms dt {
+  font-weight: 600;
+}
+.contract-terms dd {
+  margin: 0;
+}

@@ -841,13 +841,38 @@ export function BuyerPanel() {
               <strong>ÖRNEK SÖZLEŞME UYARISI (FSEK md. 52 — Pilot Sürüm):</strong>{' '}
               Bu metin akademik pilot uygulama kapsamında hazırlanmış örnek
               sözleşmedir ve gerçek hukuki hak devri niteliği taşımaz. Lisans
-              Alıcısı, eseri yalnızca onaylanan izin kapsamı (
-              {INTENDED_USE_LABELS[contractModalReq.intended_use]}) dahilinde,
-              belirlenen süre ({contractModalReq.duration_months ?? 36} ay)
-              boyunca yapay zekâ eğitiminde kullanmayı ve dönemlik kullanım
-              beyanlarını eksiksiz bildirmeyi taahhüt eder. Eserin tam metninin
-              üçüncü taraflarla paylaşılması yasaktır.
+              Alıcısı, eseri yalnızca aşağıdaki koşullarla yapay zekâ eğitiminde
+              kullanmayı ve dönemlik kullanım beyanlarını eksiksiz bildirmeyi taahhüt
+              eder. Eserin tam metninin üçüncü taraflarla paylaşılması yasaktır.
             </div>
+            {/* FR-4.7.1: eser, lisanslanan hak, izin seviyesi, süre, bedel, kullanım amacı */}
+            <dl className="contract-terms">
+              <dt>Eser</dt>
+              <dd>
+                {contractModalReq.work_title} (ISBN: {contractModalReq.work_isbn})
+              </dd>
+              <dt>Lisanslanan hak</dt>
+              <dd>Eserin yapay zekâ modeli eğitiminde kullanılması (münhasır olmayan)</dd>
+              <dt>İzin seviyesi</dt>
+              <dd>
+                {contractModalReq.permission_level
+                  ? PERMISSION_LABELS[contractModalReq.permission_level]
+                  : '—'}
+              </dd>
+              <dt>Süre</dt>
+              <dd>{contractModalReq.duration_months ?? 36} ay</dd>
+              <dt>Lisans bedeli</dt>
+              <dd>
+                {contractModalReq.fee_amount !== null
+                  ? formatMoney(contractModalReq.fee_amount, contractModalReq.currency)
+                  : '—'}
+              </dd>
+              <dt>Kullanım amacı</dt>
+              <dd>
+                {INTENDED_USE_LABELS[contractModalReq.intended_use]} —{' '}
+                {contractModalReq.purpose_description}
+              </dd>
+            </dl>
             <form onSubmit={handleAcceptContract}>
               <label className="checkbox-row" htmlFor="contract-accept">
                 <input
