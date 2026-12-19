@@ -21,7 +21,7 @@ def get_current_user(
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Kimlik doğrulama belirteci (Bearer token) gereklidir.",
+            detail="Bu işlem için giriş yapmanız gerekir.",
         )
 
     try:

@@ -19,9 +19,9 @@ class UsageReportCreate(BaseModel):
     @model_validator(mode="after")
     def validate_report(self) -> "UsageReportCreate":
         if not self.declaration_accepted:
-            raise ValueError("Kullanım beyanı onayı (declaration_accepted) zorunludur.")
+            raise ValueError("Kullanım beyanı onayı zorunludur.")
         if self.period_end < self.period_start:
-            raise ValueError("Bitiş tarihi (period_end) başlangıç tarihinden önce olamaz.")
+            raise ValueError("Bitiş tarihi başlangıç tarihinden önce olamaz.")
         return self
 
 

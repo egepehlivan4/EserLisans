@@ -31,7 +31,7 @@ class LicenseRequestDecisionInput(BaseModel):
     @model_validator(mode="after")
     def require_comment_on_reject(self) -> "LicenseRequestDecisionInput":
         if self.decision == RequestDecision.REJECTED and not (self.comment or "").strip():
-            raise ValueError("Reddetme kararında gerekçe (comment) belirtilmesi zorunludur.")
+            raise ValueError("Reddetme kararında gerekçe belirtilmesi zorunludur.")
         return self
 
 
