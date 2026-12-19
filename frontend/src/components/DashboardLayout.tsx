@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { useNavigate } from 'react-router';
 import { useAuth } from '../context/AuthContext';
 import { ROLE_LABELS } from '../utils/format';
 
@@ -11,7 +12,14 @@ interface DashboardLayoutProps {
 
 export function DashboardLayout({ title, description, children }: DashboardLayoutProps) {
   const { user, logout } = useAuth();
+  const navigate = useNavigate();
   const org = user?.organization;
+
+  // FR-4.1.17: belirteç silinir ve giriş sayfasına dönülür
+  const handleLogout = () => {
+    logout();
+    navigate('/login', { replace: true });
+  };
 
   return (
     <div>
@@ -26,7 +34,7 @@ export function DashboardLayout({ title, description, children }: DashboardLayou
             {user?.author_code ? ` · Yazar ID: ${user.author_code}` : ''}
           </span>
           {user && <span className="role-badge">{ROLE_LABELS[user.role]}</span>}
-          <button type="button" className="btn-secondary" onClick={logout}>
+          <button type="button" className="btn-secondary" onClick={handleLogout}>
             Çıkış
           </button>
         </div>
