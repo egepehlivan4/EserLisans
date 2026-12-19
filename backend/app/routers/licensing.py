@@ -114,6 +114,19 @@ def _load_request(db: Session, request_id: int, *, lock: bool = False) -> Licens
     return db.scalar(stmt)
 
 
+def _send_license_activated_email(to_email: str, work_title: str, lic: License) -> None:
+    """Tablo 35: lisans aktifleşti → eser başlığı ve lisans numarası (ücretli ve ücretsiz lisans)."""
+    send_transactional_email(
+        to_email=to_email,
+        subject=f"Lisansınız aktifleşti: {work_title}",
+        body=(
+            f"'{work_title}' eseri için lisansınız aktifleşti.\n"
+            f"Lisans numarası: {lic.license_number}\n"
+            f"Geçerlilik: {format_date_tr(lic.starts_on)} – {format_date_tr(lic.ends_on)}"
+        ),
+    )
+
+
 def _serialize_request(req: LicenseRequest) -> LicenseRequestResponse:
     return LicenseRequestResponse(
         id=req.id,
@@ -281,18 +294,20 @@ def create_license_request(
     )
     db.commit()
 
-    # Hak sahiplerine bildirim (BFR-31)
+    # Tablo 35: eser başlığı, talep numarası ve talepler sayfasının bağlantısı (yazarlar ve yayınevi)
+    app_url = ayarlar().uygulama_adresi
+    recipients = [(link.author.email, f"{app_url}/author") for link in work.author_links]
     if work.publisher:
+        recipients.append((work.publisher.corporate_email, f"{app_url}/publisher"))
+    for to_email, page_url in recipients:
         send_transactional_email(
-            to_email=work.publisher.corporate_email,
-            subject=f"Yeni lisans talebi (#{license_req.id}): {work.title}",
-            body=f"'{work.title}' eseri için yeni bir lisans talebi oluşturuldu. Panelinizden değerlendirebilirsiniz.",
-        )
-    for link in work.author_links:
-        send_transactional_email(
-            to_email=link.author.email,
-            subject=f"Yeni lisans talebi (#{license_req.id}): {work.title}",
-            body=f"'{work.title}' eseri için yeni bir lisans talebi oluşturuldu. Panelinizden değerlendirebilirsiniz.",
+            to_email=to_email,
+            subject=f"Yeni lisans talebi #{license_req.id}: {work.title}",
+            body=(
+                f"'{work.title}' eseri için #{license_req.id} numaralı yeni bir lisans talebi oluşturuldu. "
+                "Talebi onaylayabilir ya da gerekçeyle reddedebilirsiniz.\n"
+                f"Talepler sayfası: {page_url}"
+            ),
         )
 
     loaded = _load_request(db, license_req.id)
@@ -442,13 +457,24 @@ def decide_license_request(
     )
     db.commit()
 
-    if license_req.status in (RequestStatus.APPROVED, RequestStatus.REJECTED):
+    # Tablo 35: onayda sözleşme bağlantısı, retta gerekçe
+    title = license_req.work.title
+    if license_req.status == RequestStatus.APPROVED:
         send_transactional_email(
             to_email=license_req.licensee_user.email,
-            subject=f"Lisans talebiniz sonuçlandı ({license_req.status.value})",
+            subject=f"Lisans talebiniz onaylandı: {title}",
             body=(
-                f"'{license_req.work.title}' eseri için #{license_req.id} numaralı talebiniz "
-                f"'{license_req.status.value}' durumuna geçti."
+                f"'{title}' eseri için #{license_req.id} numaralı lisans talebiniz hak sahiplerince onaylandı.\n"
+                f"Sözleşmeyi incelemek ve kabul etmek için: {ayarlar().uygulama_adresi}/buyer"
+            ),
+        )
+    elif license_req.status == RequestStatus.REJECTED:
+        send_transactional_email(
+            to_email=license_req.licensee_user.email,
+            subject=f"Lisans talebiniz reddedildi: {title}",
+            body=(
+                f"'{title}' eseri için #{license_req.id} numaralı lisans talebiniz reddedildi.\n"
+                f"Ret gerekçesi: {license_req.rejection_reason or '-'}"
             ),
         )
 
@@ -476,12 +502,13 @@ def accept_license_contract(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=REQUEST_NOT_FOUND)
 
     old_status = license_req.status.value
+    free_license: License | None = None
     fee = license_req.terms.fee_amount
 
     if fee == Decimal("0"):
         # karar_ve_kurallar.md: Ücretsiz lisansta ödeme kaydı açılmaz, doğrudan active olur
         transition_request_status(license_req, RequestStatus.ACTIVE)
-        lic = _create_active_license(
+        lic = free_license = _create_active_license(
             db,
             license_req=license_req,
             contract_template_version=payload.contract_template_version,
@@ -511,6 +538,9 @@ def accept_license_contract(
         ip_address=get_client_ip(request),
     )
     db.commit()
+
+    if free_license is not None:
+        _send_license_activated_email(licensee_user.email, license_req.work.title, free_license)
 
     loaded = _load_request(db, license_req.id)
     assert loaded is not None
@@ -710,11 +740,7 @@ def pay_license_request(
     )
     assert reloaded_payment is not None
 
-    send_transactional_email(
-        to_email=licensee_user.email,
-        subject=f"Lisansınız aktifleşti: {lic.license_number}",
-        body=f"'{license_req.work.title}' eseri için ödemeniz onaylandı. Lisans no: {lic.license_number}",
-    )
+    _send_license_activated_email(licensee_user.email, license_req.work.title, lic)
 
     return PaymentAttemptResponse(
         payment=PaymentResponse.model_validate(reloaded_payment),

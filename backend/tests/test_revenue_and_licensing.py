@@ -687,3 +687,99 @@ def test_pg_one_succeeded_payment_per_request(
     with pytest.raises(IntegrityError, match="uq_payments_one_succeeded_per_request"):
         db_session.flush()
     db_session.rollback()
+
+
+def _capture_emails(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str]]:
+    """Bütün routerlardaki e-posta gönderimini yakalar."""
+    from app.routers import auth as auth_router, licensing as licensing_router, works as works_router
+
+    sent: list[dict[str, str]] = []
+
+    def _fake(to_email: str, subject: str, body: str) -> None:
+        sent.append({"to": to_email, "subject": subject, "body": body})
+
+    for module in (auth_router, licensing_router, works_router):
+        monkeypatch.setattr(module, "send_transactional_email", _fake)
+    return sent
+
+
+def test_turkish_notification_emails_follow_table_35(
+    client: TestClient,
+    db_session: Session,
+    approved_publisher_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """FR-4.12.1, Tablo 35: talep, karar ve lisans e-postaları gerekli bilgileri Türkçe içerir."""
+    sent = _capture_emails(monkeypatch)
+    work_id, pub_h, auth_h, lic_h = _setup_approved_work(
+        client, db_session, approved_publisher_user, monkeypatch,
+        isbn="9780262046305", permission_level="commercial_included", fee_amount="0.00",
+    )
+    # Eser kaydı: yayınevi adı, başlık ve onay sayfası bağlantısı
+    registered = next(m for m in sent if m["subject"].startswith("Onayınızı bekleyen eser"))
+    assert "Gazi Yayınevi" in registered["body"] and "Türkçe Büyük Dil Modelleri" in registered["body"]
+    assert registered["body"].rstrip().endswith("/author")
+
+    req = client.post(
+        "/api/license-requests",
+        headers=lic_h,
+        json={"work_id": work_id, "intended_use": "commercial", "purpose_description": "Model eğitimi için talep."},
+    ).json()
+    new_req = [m for m in sent if m["subject"].startswith("Yeni lisans talebi")]
+    assert {m["to"] for m in new_req} >= {approved_publisher_user.organization.corporate_email}
+    assert all(f"#{req['id']}" in m["body"] and "Talepler sayfası:" in m["body"] for m in new_req)
+
+    client.post(f"/api/license-requests/{req['id']}/decision", headers=auth_h, json={"decision": "approved"})
+    client.post(f"/api/license-requests/{req['id']}/decision", headers=pub_h, json={"decision": "approved"})
+    approved = next(m for m in sent if m["subject"].startswith("Lisans talebiniz onaylandı"))
+    assert approved["body"].rstrip().endswith("/buyer")
+
+    client.post(f"/api/license-requests/{req['id']}/accept-contract", headers=lic_h, json={"accepted": True})
+    active = next(m for m in sent if m["subject"].startswith("Lisansınız aktifleşti"))
+    assert "Lisans numarası: EL-" in active["body"]
+
+    # İngilizce durum değeri e-postalara sızmaz
+    for m in sent:
+        for raw in ("approved", "rejected", "awaiting", "active", "expired"):
+            assert raw not in m["subject"] and raw not in m["body"].split("http")[0]
+
+
+def test_rejection_email_contains_reason_and_invitation_names_publisher(
+    client: TestClient,
+    db_session: Session,
+    approved_publisher_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Tablo 35: ret e-postasında gerekçe; davet e-postasında yayınevi adı ve kayıt bağlantısı."""
+    sent = _capture_emails(monkeypatch)
+    work_id, _, auth_h, lic_h = _setup_approved_work(
+        client, db_session, approved_publisher_user, monkeypatch,
+        isbn="9780134757599", permission_level="commercial_included", fee_amount="100.00",
+    )
+    req = client.post(
+        "/api/license-requests",
+        headers=lic_h,
+        json={"work_id": work_id, "intended_use": "commercial", "purpose_description": "Model eğitimi için talep."},
+    ).json()
+    client.post(
+        f"/api/license-requests/{req['id']}/decision",
+        headers=auth_h,
+        json={"decision": "rejected", "comment": "Ticari kullanıma şimdilik izin vermiyorum."},
+    )
+    rejected = next(m for m in sent if m["subject"].startswith("Lisans talebiniz reddedildi"))
+    assert "Ret gerekçesi: Ticari kullanıma şimdilik izin vermiyorum." in rejected["body"]
+
+    pub_h = auth_headers(client, approved_publisher_user.email, "Yayinevi123!")
+    client.post(
+        "/api/works",
+        headers=pub_h,
+        json={
+            "isbn": "9780306406157",
+            "title": "Davetli Kitap",
+            "authors": [{"email": "yeni.davetli@gazi.com", "split_percent": "100"}],
+        },
+    )
+    invite = next(m for m in sent if m["subject"].startswith("EserLisans yazar daveti"))
+    assert invite["to"] == "yeni.davetli@gazi.com"
+    assert "Gazi Yayınevi" in invite["body"] and "Davetli Kitap" in invite["body"]
+    assert "/register?invitation_token=" in invite["body"]
