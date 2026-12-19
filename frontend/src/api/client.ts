@@ -23,6 +23,24 @@ function handleUnauthorized(hadToken: boolean): void {
   window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
 }
 
+// FR-4.13.2: sunucuya ulaşılamadığında gösterilen mesaj (form verileri silinmez; çağıran yalnızca hatayı gösterir)
+export const NETWORK_ERROR_MESSAGE =
+  'Sunucuya ulaşılamadı. Bağlantınızı kontrol edip yeniden deneyin.';
+
+// Ağ hatası (fetch TypeError) ya da ters vekilin arka uca ulaşamadığı durumlar (502/503/504)
+async function fetchOrNetworkError(path: string, init: RequestInit): Promise<Response> {
+  let response: Response;
+  try {
+    response = await fetch(path, init);
+  } catch {
+    throw new Error(NETWORK_ERROR_MESSAGE);
+  }
+  if (response.status === 502 || response.status === 503 || response.status === 504) {
+    throw new Error(NETWORK_ERROR_MESSAGE);
+  }
+  return response;
+}
+
 interface FastApiValidationItem {
   loc?: (string | number)[];
   msg?: string;
@@ -61,7 +79,7 @@ export async function apiFetch<T>(
     headers.set('Authorization', `Bearer ${token}`);
   }
 
-  const response = await fetch(path, {
+  const response = await fetchOrNetworkError(path, {
     ...options,
     headers,
   });
@@ -103,7 +121,7 @@ export async function downloadAuthenticatedFile(
     headers.set('Authorization', `Bearer ${token}`);
   }
 
-  const response = await fetch(path, { headers });
+  const response = await fetchOrNetworkError(path, { headers });
   if (response.status === 401) {
     handleUnauthorized(Boolean(token));
   }

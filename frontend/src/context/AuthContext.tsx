@@ -5,7 +5,10 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { UNAUTHORIZED_EVENT, apiFetch, clearToken, getToken, setToken } from '../api/client';
+import {
+  NETWORK_ERROR_MESSAGE,
+  UNAUTHORIZED_EVENT,
+  apiFetch, clearToken, getToken, setToken } from '../api/client';
 import type { RegisterPayload, TokenResponse, User } from '../types';
 
 interface AuthContextType {
@@ -46,8 +49,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     apiFetch<User>('/api/auth/me')
       .then((me) => setUser(me))
-      .catch(() => {
-        clearToken();
+      .catch((err) => {
+        // Ağ hatasında belirteç korunur (FR-4.13.2); 401 zaten apiFetch içinde temizlenir
+        if (!(err instanceof Error && err.message === NETWORK_ERROR_MESSAGE)) clearToken();
         setUser(null);
       })
       .finally(() => setLoading(false));
