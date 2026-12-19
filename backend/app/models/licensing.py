@@ -45,6 +45,8 @@ class LicenseRequest(TimestampMixin, Base):
         index=True,
     )
     rejection_reason: Mapped[str | None]
+    # BR-12: 7 günlük ödeme süresi sözleşme kabulünden itibaren sayılır
+    contract_accepted_at: Mapped[datetime | None]
 
     work: Mapped[Work] = relationship(back_populates="requests")
     terms: Mapped[LicenseTerms] = relationship()
@@ -105,6 +107,8 @@ class License(CreatedAtMixin, Base):
     is_sample_contract: Mapped[bool] = mapped_column(server_default=true())
     starts_on: Mapped[date]
     ends_on: Mapped[date]
+    # FR-4.8.3: 30 gün hatırlatması bir kez gönderilir
+    expiry_reminder_sent_at: Mapped[datetime | None]
 
     request: Mapped[LicenseRequest] = relationship(back_populates="license")
     usage_reports: Mapped[list[UsageReport]] = relationship(back_populates="license")

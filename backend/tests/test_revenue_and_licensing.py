@@ -474,3 +474,112 @@ def test_open_request_partial_unique_index_enforced_in_db(
     with pytest.raises(IntegrityError):
         db_session.flush()
     db_session.rollback()
+
+
+def _approved_paid_request(client, db_session, publisher, monkeypatch, isbn: str) -> tuple[int, dict, dict]:
+    """Sözleşmesi kabul edilmiş, ödeme bekleyen bir talep oluşturur."""
+    work_id, pub_h, auth_h, lic_h = _setup_approved_work(
+        client, db_session, publisher, monkeypatch,
+        isbn=isbn, permission_level="commercial_included", fee_amount="1000.00",
+    )
+    req = client.post(
+        "/api/license-requests",
+        headers=lic_h,
+        json={"work_id": work_id, "intended_use": "commercial", "purpose_description": "Model eğitimi için talep."},
+    ).json()
+    client.post(f"/api/license-requests/{req['id']}/decision", headers=auth_h, json={"decision": "approved"})
+    client.post(f"/api/license-requests/{req['id']}/decision", headers=pub_h, json={"decision": "approved"})
+    acc = client.post(f"/api/license-requests/{req['id']}/accept-contract", headers=lic_h, json={"accepted": True})
+    assert acc.json()["status"] == "awaiting_payment"
+    return req["id"], lic_h, pub_h
+
+
+def test_daily_job_expires_unpaid_requests_after_seven_days(
+    client: TestClient,
+    db_session: Session,
+    approved_publisher_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """FR-4.8.3, BR-12: sözleşme kabulünden 7 gün sonra ödenmeyen talep "Süresi Doldu" olur ve bildirilir."""
+    from sqlalchemy import select
+
+    from app.models.audit import AuditLog
+    from app.models.licensing import LicenseRequest
+    from app.routers import licensing as licensing_router
+
+    sent: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        licensing_router, "send_transactional_email", lambda to_email, subject, body: sent.append((to_email, subject))
+    )
+    req_id, lic_h, _ = _approved_paid_request(client, db_session, approved_publisher_user, monkeypatch, "9780262033848")
+    accepted_at = db_session.get(LicenseRequest, req_id).contract_accepted_at
+    assert accepted_at is not None
+
+    # 6 gün 23 saat: henüz süre dolmadı
+    early = licensing_router.process_license_expirations(db_session, now=accepted_at + timedelta(days=6, hours=23))
+    assert early.payment_timeout_count == 0
+    assert client.get(f"/api/license-requests/{req_id}", headers=lic_h).json()["status"] == "awaiting_payment"
+
+    late = licensing_router.process_license_expirations(db_session, now=accepted_at + timedelta(days=7, minutes=1))
+    assert late.payment_timeout_count == 1
+    assert client.get(f"/api/license-requests/{req_id}", headers=lic_h).json()["status"] == "expired"
+    assert any(subject.startswith("Ödeme süresi doldu") for _, subject in sent)
+    assert db_session.scalar(select(AuditLog).where(AuditLog.action == "license_request.payment_timeout")) is not None
+
+    # Süresi dolmuş talebe ödeme yapılamaz
+    pay = client.post(
+        f"/api/license-requests/{req_id}/pay",
+        headers=lic_h,
+        json={"provider": "internal_simulation", "idempotency_key": "key-late-000001", "simulation_scenario": "success"},
+    )
+    assert pay.status_code == 409
+
+
+def test_daily_job_sends_thirty_day_reminder_once_and_expires(
+    client: TestClient,
+    db_session: Session,
+    approved_publisher_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """FR-4.8.3: 30 gün kala hatırlatma bir kez; bitişten sonra "Süresi Doldu" ve bildirim (BR-8)."""
+    from app.models.licensing import LicenseRequest
+    from app.routers import licensing as licensing_router
+
+    sent: list[str] = []
+    monkeypatch.setattr(
+        licensing_router, "send_transactional_email", lambda to_email, subject, body: sent.append(subject)
+    )
+    req_id, lic_h, _ = _approved_paid_request(client, db_session, approved_publisher_user, monkeypatch, "9780596517748")
+    pay = client.post(
+        f"/api/license-requests/{req_id}/pay",
+        headers=lic_h,
+        json={"provider": "internal_simulation", "idempotency_key": "key-remind-0001", "simulation_scenario": "success"},
+    )
+    assert pay.json()["request_status"] == "active"
+    ends_on = db_session.get(LicenseRequest, req_id).license.ends_on
+
+    far = licensing_router.process_license_expirations(db_session, as_of_date=ends_on - timedelta(days=31))
+    assert far.reminded_count == 0
+    first = licensing_router.process_license_expirations(db_session, as_of_date=ends_on - timedelta(days=30))
+    second = licensing_router.process_license_expirations(db_session, as_of_date=ends_on - timedelta(days=29))
+    assert (first.reminded_count, second.reminded_count) == (1, 0)
+    assert sum(s.startswith("Lisans bitiş hatırlatması") for s in sent) == 1
+
+    on_last_day = licensing_router.process_license_expirations(db_session, as_of_date=ends_on)
+    assert on_last_day.expired_count == 0
+    after = licensing_router.process_license_expirations(db_session, as_of_date=ends_on + timedelta(days=1))
+    assert after.expired_count == 1
+    assert client.get(f"/api/license-requests/{req_id}", headers=lic_h).json()["status"] == "expired"
+    assert any(s.startswith("Lisans süresi doldu") for s in sent)
+
+
+def test_daily_job_scheduler_waits_until_0330_istanbul():
+    """TBD-5: görev her gün 03:30'da (Europe/Istanbul) çalışır."""
+    from datetime import time
+
+    from scripts.daily_jobs import seconds_until
+
+    # 00:30 UTC = 03:30 İstanbul → bir sonraki çalışma 24 saat sonra
+    assert seconds_until(time(3, 30), datetime(2026, 12, 19, 0, 30, tzinfo=timezone.utc)) == 86400
+    # 23:30 İstanbul (20:30 UTC) → 4 saat sonra
+    assert seconds_until(time(3, 30), datetime(2026, 12, 19, 20, 30, tzinfo=timezone.utc)) == 4 * 3600
