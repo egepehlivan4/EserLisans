@@ -365,3 +365,40 @@ def test_invitation_rejected_for_other_email_unknown_or_expired_code(
     # Davet koduyla Yazar dışında rol açılamaz
     as_licensee = {**_author_payload("asil@test.com", token), "role": "licensee"}
     assert client.post("/api/auth/register", json=as_licensee).status_code == 422
+
+
+def test_validation_errors_are_turkish_and_per_field(client: TestClient, approved_publisher_user: User):
+    """FR-4.13.1, UI-3: doğrulama hataları hangi alanın neden reddedildiğini Türkçe söyler."""
+    resp = client.post(
+        "/api/auth/register",
+        json={"email": "gecersiz", "password": "kisa", "first_name": "", "role": "author"},
+    )
+    assert resp.status_code == 422
+    body = resp.json()
+    by_field = {e["field"]: e["message"] for e in body["errors"]}
+    assert by_field["email"] == "E-posta için geçerli bir e-posta adresi girin."
+    assert by_field["password"] == "Şifre en az 8 karakter olmalıdır."
+    assert by_field["last_name"] == "Soyad alanı zorunludur."
+    assert body["detail"] == body["errors"][0]["message"]
+
+    pub_h = auth_headers(client, approved_publisher_user.email, "Yayinevi123!")
+    fee = client.post(
+        "/api/works",
+        headers=pub_h,
+        json={
+            "isbn": "9780306406157",
+            "authors": [{"author_code": "YAZ-00000000", "split_percent": "100"}],
+            "terms": {"fee_amount": "10.001", "author_share_pct": "60", "publisher_share_pct": "40"},
+        },
+    )
+    assert fee.status_code == 422
+    assert {"field": "fee_amount", "label": "Lisans bedeli",
+            "message": "Lisans bedeli en fazla 2 ondalık basamak içerebilir."} in fee.json()["errors"]
+
+    # Modelin kendi kuralı (Türkçe ValueError) olduğu gibi iletilir
+    both = client.post(
+        "/api/works",
+        headers=pub_h,
+        json={"isbn": "9780306406157", "authors": [{"author_code": "YAZ-1", "email": "a@b.com"}]},
+    )
+    assert both.json()["detail"] == "Her yazar için Yazar ID ya da e-posta adresinden yalnızca biri girilmelidir."

@@ -6,11 +6,13 @@ Belgeler:    http://localhost:8000/docs  (Swagger UI)
 import logging
 
 from fastapi import Depends, FastAPI
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.config import ayarlar
+from app.core.validation_errors import validation_exception_handler
 from app.database import get_db
 from app.routers import admin, auth, licensing, reports, works
 
@@ -74,6 +76,9 @@ app = FastAPI(
     version="1.0.0",
     openapi_tags=OPENAPI_TAGS,
 )
+
+# FR-4.13.1: doğrulama hataları Türkçe ve alan bazlı
+app.add_exception_handler(RequestValidationError, validation_exception_handler)
 
 app.add_middleware(
     CORSMiddleware,

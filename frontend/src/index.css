@@ -449,6 +449,7 @@ button:disabled {
 }
 
 .error-box {
+  white-space: pre-line; /* FR-4.13.1: her alanın mesajı ayrı satırda */
   background: var(--rose-bg);
   color: var(--rose-text);
   border-color: var(--rose-border);
