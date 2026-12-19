@@ -117,6 +117,7 @@ Kullanıcı kuralı gereği yalnızca Kritik/Yüksek bulgular düzeltildi; aşa�
 | R15 | BHR r3, Codex r4 | `works.py` / `auth.py` | Davet bitiş sınırı iki yerde farklı (`<=` / `<`; mikro saniyelik pencere); `_aware` ile `auth._as_utc` aynı işi yapıyor. | Ortak yardımcı fonksiyon. |
 | R16 | BHR r3 | `AuthorPanel.tsx` | Revizyon formu başka esere geçerken önerilen pay/bedel alanları sıfırlanmıyor. | Form açılış/vazgeç'te alanları sıfırlamak. |
 | R11 | BHR r2 | `frontend/src/components/AuditLogSection.tsx` | Yalnızca yeni değer gösteriliyor (eski değer yok); iç içe değerler "[object Object]"; "organization" filtresi hiçbir kayda karşılık gelmiyor. | Eski → yeni gösterimi, `JSON.stringify`. |
+| R17 | Codex (son iki commit: `26d9503`, `9b868ec`) | `backend/tests/test_turkce_mesajlar.py` | Mesaj tarama testi, metni bir fonksiyon çağrısıyla üretilen `detail` ifadelerinin içeriğine bakmıyor; ileride böyle yazılan bir mesaj teknik terim içerse de test geçer. Bugün bu biçimde yalnızca `works.py`'deki iki `detail=str(exc)` var; metinleri `isbn_service.py`'deki `ValueError`'lardan geliyor ve test onları ayrıca tarıyor. | Desteklenmeyen mesaj ifadelerini testte hata olarak işaretlemek. |
 
 ---
 
