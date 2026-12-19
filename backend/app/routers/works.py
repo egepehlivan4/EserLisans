@@ -5,7 +5,7 @@ import hashlib
 import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import get_current_user, require_publisher, require_roles
@@ -60,6 +60,35 @@ def _load_work(db: Session, work_id: int) -> Work | None:
         )
     )
     return db.scalar(stmt.execution_options(populate_existing=True))
+
+
+def _publisher_is_active():
+    """BR-1: eserin yayınevinde askıya alınmamış en az bir Yayınevi Yetkilisi vardır."""
+    return exists().where(
+        User.organization_id == Work.publisher_org_id,
+        User.role == UserRole.PUBLISHER_STAFF,
+        User.is_active.is_(True),
+    )
+
+
+def _licensee_view(resp: WorkResponse) -> WorkResponse:
+    """FR-4.5.6: Lisans Alıcısına yazar payı, iç pay oranları, e-postalar ve revizyon bilgisi gösterilmez."""
+    for author in resp.authors:
+        author.email = None
+        author.split_percent = None
+    if resp.current_terms is not None:
+        resp.current_terms.author_share_pct = None
+        resp.current_terms.publisher_share_pct = None
+        resp.current_terms.revision_note = None
+        resp.current_terms.approvals = []
+    resp.terms_versions = []
+    resp.pending_invitations = []
+    return resp
+
+
+def _serialize_for(db: Session, work: Work, user: User) -> WorkResponse:
+    resp = _serialize_work(db, work)
+    return _licensee_view(resp) if user.role == UserRole.LICENSEE else resp
 
 
 def _serialize_work(db: Session, work: Work) -> WorkResponse:
@@ -158,19 +187,19 @@ def _send_invitation_email(email: str, work: Work, raw_token: str) -> None:
     )
 
 
-def _ensure_work_visible(work: Work, user: User) -> None:
-    if user.role == UserRole.ADMIN:
-        return
+def _ensure_work_visible(db: Session, work: Work, user: User) -> None:
+    """FR-4.5.7: Sistem Yöneticisi eser ayrıntısı görmez; görünmeyen eser için 404 (Tablo 37)."""
     if user.role == UserRole.PUBLISHER_STAFF and work.publisher_org_id == user.organization_id:
         return
     if user.role == UserRole.AUTHOR and any(link.author_id == user.id for link in work.author_links):
         return
-    if user.role == UserRole.LICENSEE and work.status == WorkStatus.LICENSABLE:
+    if (
+        user.role == UserRole.LICENSEE
+        and work.status == WorkStatus.LICENSABLE
+        and db.scalar(select(_publisher_is_active()))
+    ):
         return
-    raise HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN,
-        detail="Bu eseri görüntüleme yetkiniz bulunmamaktadır.",
-    )
+    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Eser bulunamadı.")
 
 
 @router.get(
@@ -431,7 +460,8 @@ def list_and_search_works(
     isbn: str | None = Query(default=None),
     permission_level: PermissionLevel | None = Query(default=None),
     work_status: WorkStatus | None = Query(default=None, alias="status"),
-    current_user: User = Depends(get_current_user),
+    limit: int = Query(default=50, ge=1, le=200, description="En çok sonuç (FR-4.5.4)"),
+    current_user: User = Depends(require_roles(UserRole.LICENSEE, UserRole.PUBLISHER_STAFF, UserRole.AUTHOR)),
     db: Session = Depends(get_db),
 ) -> list[WorkResponse]:
     stmt = select(Work).options(
@@ -442,7 +472,8 @@ def list_and_search_works(
 
     # BFR-14: Rol bazlı görünürlük
     if current_user.role == UserRole.LICENSEE:
-        stmt = stmt.where(Work.status == WorkStatus.LICENSABLE)
+        # FR-4.5.1, BR-1: yazarların onayladığı, "Kullanılamaz" olmayan ve yayınevi askıda olmayan eserler
+        stmt = stmt.where(Work.status == WorkStatus.LICENSABLE, _publisher_is_active())
     elif current_user.role == UserRole.PUBLISHER_STAFF:
         stmt = stmt.where(Work.publisher_org_id == current_user.organization_id)
     elif current_user.role == UserRole.AUTHOR:
@@ -461,7 +492,7 @@ def list_and_search_works(
             pass
         stmt = stmt.where(Work.isbn == cleaned_isbn)
 
-    works = list(db.scalars(stmt.order_by(Work.created_at.desc()).execution_options(populate_existing=True)).all())
+    works = list(db.scalars(stmt.execution_options(populate_existing=True)).all())
 
     # Türkçe karakter duyarlı (İ/ı/ş/ğ/ç/ö/ü/â) filtreleme (SCRUM-85)
     q_norm = normalize_turkish(q)
@@ -499,7 +530,9 @@ def list_and_search_works(
 
         filtered.append(work)
 
-    return [_serialize_work(db, w) for w in filtered]
+    # FR-4.5.4: başlığa göre (Türkçe karakter duyarlı) sıralama, varsayılan 50 / en çok 200 sonuç
+    filtered.sort(key=lambda w: (normalize_turkish(w.title), w.id))
+    return [_serialize_for(db, w, current_user) for w in filtered[:limit]]
 
 
 @router.get(
@@ -515,8 +548,8 @@ def get_work_detail(
     work = _load_work(db, work_id)
     if work is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Eser bulunamadı.")
-    _ensure_work_visible(work, current_user)
-    return _serialize_work(db, work)
+    _ensure_work_visible(db, work, current_user)
+    return _serialize_for(db, work, current_user)
 
 
 @router.post(

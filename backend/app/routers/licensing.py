@@ -192,7 +192,14 @@ def create_license_request(
     if work is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Eser bulunamadı.")
 
-    if work.status != WorkStatus.LICENSABLE:
+    publisher_active = db.scalar(
+        select(User.id).where(
+            User.organization_id == work.publisher_org_id,
+            User.role == UserRole.PUBLISHER_STAFF,
+            User.is_active.is_(True),
+        ).limit(1)
+    )
+    if work.status != WorkStatus.LICENSABLE or publisher_active is None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Bu eser şu anda lisanslanabilir durumda değildir.",

@@ -118,8 +118,9 @@ class WorkAuthorResponse(BaseModel):
     author_code: str | None
     first_name: str
     last_name: str
-    email: str
-    split_percent: Decimal
+    # Lisans Alıcısına gösterilmez (FR-4.5.6)
+    email: str | None = None
+    split_percent: Decimal | None = None
 
 
 class InvitationResponse(BaseModel):
@@ -159,8 +160,9 @@ class LicenseTermsResponse(BaseModel):
     fee_amount: Decimal
     currency: str
     duration_months: int
-    author_share_pct: Decimal
-    publisher_share_pct: Decimal
+    # Lisans Alıcısına gösterilmez (FR-4.5.6)
+    author_share_pct: Decimal | None = None
+    publisher_share_pct: Decimal | None = None
     status: TermsStatus
     proposed_by_user_id: int
     revision_note: str | None = None
