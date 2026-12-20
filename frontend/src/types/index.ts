@@ -1,7 +1,6 @@
 // --- ENUM'LAR ---
 export type UserRole = 'publisher_staff' | 'author' | 'licensee' | 'admin';
 export type OrganizationType = 'publisher' | 'licensee';
-export type ApprovalStatus = 'pending' | 'approved' | 'rejected';
 export type WorkMetadataSource =
   | 'local_catalog'
   | 'google_books'
@@ -61,9 +60,6 @@ export interface Organization {
   name: string;
   tax_or_mersis_no: string;
   corporate_email: string;
-  approval_status: ApprovalStatus;
-  reviewed_at: string | null;
-  rejection_reason: string | null;
   created_at: string;
 }
 
@@ -143,8 +139,8 @@ export interface WorkAuthor {
   author_code: string | null;
   first_name: string;
   last_name: string;
-  email: string;
-  split_percent: DecimalValue;
+  email: string | null;
+  split_percent: DecimalValue | null;
 }
 
 export interface Invitation {
@@ -163,6 +159,9 @@ export interface TermsApproval {
   author_id: number;
   decision: ApprovalDecision;
   comment: string | null;
+  proposed_author_share_pct: number | null;
+  proposed_fee_amount: DecimalValue | null;
+  proposed_publisher_amount: DecimalValue | null;
   decided_at: string;
 }
 
@@ -174,8 +173,8 @@ export interface LicenseTerms {
   fee_amount: DecimalValue;
   currency: string;
   duration_months: number;
-  author_share_pct: DecimalValue;
-  publisher_share_pct: DecimalValue;
+  author_share_pct: DecimalValue | null;
+  publisher_share_pct: DecimalValue | null;
   status: TermsStatus;
   proposed_by_user_id: number;
   revision_note: string | null;
@@ -234,6 +233,9 @@ export interface RevenueShare {
   share_percent: DecimalValue;
   amount: DecimalValue;
   created_at: string;
+  work_id: number | null;
+  work_title: string | null;
+  fee_amount: DecimalValue | null;
 }
 
 export interface Payment {
@@ -268,6 +270,8 @@ export interface LicenseRequest {
   fee_amount: DecimalValue | null;
   currency: string;
   duration_months: number | null;
+  permission_level: PermissionLevel | null;
+  usage_report_count: number;
   licensee_user_id: number;
   licensee_org_id: number | null;
   intended_use: IntendedUse;
@@ -287,9 +291,21 @@ export interface RevenueSummaryResponse {
   items: RevenueShare[];
 }
 
-export interface ExpireLicensesResponse {
-  expired_count: number;
-  reminded_count: number;
+export interface InvitationInfo {
+  email: string;
+  work_title: string;
+  publisher_name: string;
+}
+
+export interface AccountListItem {
+  id: number;
+  first_name: string;
+  last_name: string;
+  email: string;
+  role: UserRole;
+  organization_name: string | null;
+  tax_or_mersis_no: string | null;
+  is_active: boolean;
 }
 
 // --- RAPORLAMA & DENETİM ---

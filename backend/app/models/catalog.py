@@ -174,6 +174,9 @@ class TermsApproval(Base):
     )
     decision: Mapped[ApprovalDecision] = mapped_column(enum_type(ApprovalDecision, "decision"))
     comment: Mapped[str | None]
+    # FR-4.4.3 / DB-5: revizyon önerisi — yazar payı tam sayı, bedel NUMERIC(12,2); ikisi de isteğe bağlı
+    proposed_author_share_pct: Mapped[int | None]
+    proposed_fee_amount: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     decided_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
     terms: Mapped[LicenseTerms] = relationship(back_populates="approvals")
@@ -181,4 +184,11 @@ class TermsApproval(Base):
 
     __table_args__ = (
         UniqueConstraint("terms_id", "author_id", name="uq_terms_approvals_terms_id_author_id"),
+        CheckConstraint(
+            "proposed_author_share_pct IS NULL OR proposed_author_share_pct BETWEEN 0 AND 100",
+            name="proposed_share_range",
+        ),
+        CheckConstraint(
+            "proposed_fee_amount IS NULL OR proposed_fee_amount >= 0", name="proposed_fee_nonnegative"
+        ),
     )

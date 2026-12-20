@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { DashboardLayout } from '../components/DashboardLayout';
 import { AuditLogSection } from '../components/AuditLogSection';
-import { useAuth } from '../context/AuthContext';
 import { apiFetch, downloadAuthenticatedFile } from '../api/client';
 import type {
   AuthorLookupResponse,
@@ -11,6 +10,7 @@ import type {
   PermissionLevel,
   RevenueSummaryResponse,
   UsageReport,
+  TermsApproval,
   Work,
 } from '../types';
 import {
@@ -35,9 +35,15 @@ interface AuthorRowForm {
   verifiedName?: string;
 }
 
+// Eserin güncel koşul sürümünde yazarın son revizyon talebi (FR-4.4.5)
+function latestRevision(work: Work): TermsApproval | null {
+  const t = work.current_terms;
+  if (!t || t.status !== 'revision_requested') return null;
+  const revisions = t.approvals.filter((a) => a.decision === 'revision_requested');
+  return revisions.length ? revisions[revisions.length - 1] : null;
+}
+
 export function PublisherPanel() {
-  const { user } = useAuth();
-  const isApprovedOrg = user?.organization?.approval_status === 'approved';
 
   const [activeTab, setActiveTab] = useState<PublisherTab>('works');
   const [works, setWorks] = useState<Work[]>([]);
@@ -244,11 +250,15 @@ export function PublisherPanel() {
 
   const openTermsModal = (work: Work) => {
     const t = work.current_terms;
+    // 4.3 A1: revizyona yanıtta form yazarın önerdiği oran ve bedelle doldurulur.
+    const revision = latestRevision(work);
     setTermsModalWork(work);
     setEditPerm(t?.permission_level ?? 'academic_only');
-    setEditFee(String(t?.fee_amount ?? '10000'));
+    setEditFee(String(revision?.proposed_fee_amount ?? t?.fee_amount ?? '10000'));
     setEditDuration(String(t?.duration_months ?? 36));
-    setEditAuthorShare(String(t?.author_share_pct ?? '60'));
+    setEditAuthorShare(
+      String(revision?.proposed_author_share_pct ?? t?.author_share_pct ?? '60')
+    );
     setEditNote('');
   };
 
@@ -365,7 +375,7 @@ export function PublisherPanel() {
     try {
       await downloadAuthenticatedFile(
         '/api/reports/licenses/export',
-        'yayinevi_lisans_raporu.csv'
+        'eserlisans-lisans-raporu.csv'
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'CSV indirilemedi.');
@@ -383,7 +393,17 @@ export function PublisherPanel() {
   const previewNet = numericFee * 0.85;
 
   return (
-    <DashboardLayout title="Yayınevi Yetkilisi Paneli">
+    <DashboardLayout
+      title="Yayınevi Yetkilisi Paneli"
+      nav={[
+        { key: 'works', label: <>Eserlerim ({works.length})</> },
+        { key: 'requests', label: <>Lisans Talepleri ({awaitingReqCount} Bekleyen)</> },
+        { key: 'revenue', label: <>Gelir Payı & Raporlar</> },
+        { key: 'audit', label: <>İşlem Geçmişi</> },
+      ]}
+      activeNav={activeTab}
+      onNavigate={setActiveTab}
+    >
       <div className="stats-grid">
         <div className="stat-card">
           <div className="stat-label">Kayıtlı Eser Sayısı</div>
@@ -405,36 +425,6 @@ export function PublisherPanel() {
         </div>
       </div>
 
-      <nav className="tabs" aria-label="Yayınevi sekmeleri">
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'works' ? 'active' : ''}`}
-          onClick={() => setActiveTab('works')}
-        >
-          Eserlerim ({works.length})
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'requests' ? 'active' : ''}`}
-          onClick={() => setActiveTab('requests')}
-        >
-          Lisans Talepleri ({awaitingReqCount} Bekleyen)
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'revenue' ? 'active' : ''}`}
-          onClick={() => setActiveTab('revenue')}
-        >
-          Gelir Payı & Raporlar
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'audit' ? 'active' : ''}`}
-          onClick={() => setActiveTab('audit')}
-        >
-          İşlem Geçmişi
-        </button>
-      </nav>
 
       {error && (
         <div className="error-box" role="alert">
@@ -455,11 +445,6 @@ export function PublisherPanel() {
               ISBN ile künyeyi otomatik çekin, yazar(lar)ı bağlayın ve ilk lisans koşul teklifini oluşturun.
             </p>
 
-            {!isApprovedOrg ? (
-              <div className="empty-state">
-                Eser kaydı yapabilmek için yayınevi kurumunuzun Sistem Yöneticisi tarafından onaylanması gerekir.
-              </div>
-            ) : (
               <form onSubmit={handleCreateWork}>
                 <div className="form-grid">
                   <div className="form-group">
@@ -749,7 +734,6 @@ export function PublisherPanel() {
                     : 'Eseri Kaydet ve Yazar Onayına Gönder'}
                 </button>
               </form>
-            )}
           </section>
 
           <section className="card">
@@ -826,17 +810,27 @@ export function PublisherPanel() {
                                     {tMeta.label}
                                   </span>
                                 )}
-                                {t.revision_note && (
-                                  <div
-                                    style={{
-                                      fontSize: '0.8rem',
-                                      color: 'var(--rose-text)',
-                                      marginTop: 4,
-                                    }}
-                                  >
-                                    Not: {t.revision_note}
-                                  </div>
-                                )}
+                                {t.approvals
+                                  .filter((a) => a.decision === 'revision_requested')
+                                  .map((a) => (
+                                    <div key={a.id} className="sub-panel" style={{ fontSize: '0.85rem' }}>
+                                      <div>
+                                        <strong>Yazarın revizyon açıklaması:</strong> {a.comment}
+                                      </div>
+                                      {a.proposed_author_share_pct !== null && (
+                                        <div>Önerilen yazar payı: %{a.proposed_author_share_pct}</div>
+                                      )}
+                                      {a.proposed_fee_amount !== null && (
+                                        <div>Önerilen bedel: {formatMoney(a.proposed_fee_amount)}</div>
+                                      )}
+                                      {a.proposed_publisher_amount !== null && (
+                                        <div>
+                                          Bu değerlerle %15 komisyondan sonra yayınevine düşecek tutar:{' '}
+                                          <strong>{formatMoney(a.proposed_publisher_amount)}</strong>
+                                        </div>
+                                      )}
+                                    </div>
+                                  ))}
                               </>
                             ) : (
                               '—'
@@ -852,15 +846,16 @@ export function PublisherPanel() {
                               <button
                                 type="button"
                                 className="btn-soft"
-                                disabled={!isApprovedOrg}
                                 onClick={() => openTermsModal(w)}
                               >
-                                Koşul Güncelle
+                                {t?.status === 'revision_requested'
+                                  ? 'Revizyona yanıt ver'
+                                  : 'Koşulları değiştir'}
                               </button>
+                              {w.status === 'pending_approval' && (
                               <button
                                 type="button"
                                 className="btn-secondary"
-                                disabled={!isApprovedOrg}
                                 onClick={() => {
                                   setInviteModalWork(w);
                                   setInviteEmail('');
@@ -869,6 +864,7 @@ export function PublisherPanel() {
                               >
                                 Yazar Davet Et
                               </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -922,6 +918,8 @@ export function PublisherPanel() {
                               <code className="code-pill">
                                 {req.license.license_number}
                               </code>
+                              {/* FR-4.9.4 */}
+                              <span className="muted-text"> · {req.usage_report_count} kullanım raporu</span>
                             </div>
                           )}
                           {rejectingReqId === req.id && (
@@ -1046,7 +1044,7 @@ export function PublisherPanel() {
                 className="btn-primary"
                 onClick={handleExportCsv}
               >
-                CSV Olarak İndir
+                Lisans raporunu indir (CSV)
               </button>
             </div>
 
@@ -1114,28 +1112,28 @@ export function PublisherPanel() {
             <h2>Ödeme Bazlı Gelir Payı Dağılımları</h2>
             {!revenue || revenue.items.length === 0 ? (
               <div className="empty-state">
-                Henüz tahakkuk etmiş gelir payı bulunmuyor.
+                Henüz gelir payınız yok.
               </div>
             ) : (
               <div className="table-wrap">
                 <table className="data-table">
                   <thead>
                     <tr>
-                      <th>Ödeme #</th>
-                      <th>Efektif Oran</th>
-                      <th>Tutar</th>
                       <th>Tarih</th>
+                      <th>Eser</th>
+                      <th>Lisans Bedeli</th>
+                      <th>Pay Tutarı</th>
                     </tr>
                   </thead>
                   <tbody>
                     {revenue.items.map((item) => (
                       <tr key={item.id}>
-                        <td>#{item.payment_id}</td>
-                        <td>%{item.share_percent}</td>
+                        <td>{formatDateTime(item.created_at)}</td>
+                        <td>{item.work_title ?? '—'}</td>
+                        <td>{item.fee_amount !== null ? formatMoney(item.fee_amount) : '—'}</td>
                         <td>
                           <strong>{formatMoney(item.amount)}</strong>
                         </td>
-                        <td>{formatDateTime(item.created_at)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -1155,6 +1153,11 @@ export function PublisherPanel() {
             <p className="muted-text" style={{ marginBottom: '1rem' }}>
               Yeni bir koşul sürümü oluşturulur ve yazar onayına gönderilir.
             </p>
+            {latestRevision(termsModalWork)?.comment && (
+              <div className="info-box">
+                <strong>Yazarın açıklaması:</strong> {latestRevision(termsModalWork)?.comment}
+              </div>
+            )}
             <form onSubmit={handleProposeTerms}>
               <div className="form-group">
                 <label htmlFor="edit-perm">İzin Seviyesi</label>

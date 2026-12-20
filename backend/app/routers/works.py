@@ -1,17 +1,18 @@
-﻿"""Eser yönetimi, hibrit ISBN, yazar daveti, teklif-onay ve arama uçları (Sprint 3)."""
+"""Eser yönetimi, hibrit ISBN, yazar daveti, teklif-onay ve arama uçları (Sprint 3)."""
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import hashlib
 import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.orm import Session, selectinload
 
-from app.api.deps import get_current_user, require_approved_publisher, require_roles
+from app.api.deps import get_current_user, require_publisher, require_roles
 from app.config import ayarlar
 from app.core.audit import get_client_ip, record_audit
 from app.core.email import send_transactional_email
+from app.core.turkce import TERMS_STATUS_TR, format_tl
 from app.database import get_db
 from app.models.catalog import IsbnCatalog, LicenseTerms, TermsApproval, Work, WorkAuthor
 from app.models.enums import (
@@ -38,6 +39,7 @@ from app.schemas.works import (
     WorkCreateRequest,
     WorkResponse,
 )
+from app.services.revenue_service import publisher_amount_for
 from app.services.isbn_service import (
     lookup_isbn_hybrid,
     normalize_turkish,
@@ -45,6 +47,29 @@ from app.services.isbn_service import (
 )
 
 router = APIRouter(prefix="/api/works", tags=["Eser Yönetimi"])
+
+
+def _aware(dt: datetime) -> datetime:
+    """SQLite saat dilimsiz döndürür; karşılaştırma için UTC kabul edilir."""
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _expire_stale_invitations(db: Session, work_id: int) -> None:
+    """Süresi dolmuş (14 gün) bekleyen davetleri 'expired' yapar.
+
+    Aksi hâlde yanıtsız davet onay sayımında sayılır, eser onay beklemede kalır ve aynı e-postaya
+    yeniden davet gönderilemez.
+    """
+    now = datetime.now(timezone.utc)
+    for inv in db.scalars(
+        select(Invitation).where(
+            Invitation.work_id == work_id,
+            Invitation.status == InvitationStatus.PENDING,
+        )
+    ).all():
+        if _aware(inv.expires_at) <= now:
+            inv.status = InvitationStatus.EXPIRED
+    db.flush()
 
 
 def _load_work(db: Session, work_id: int) -> Work | None:
@@ -58,6 +83,35 @@ def _load_work(db: Session, work_id: int) -> Work | None:
         )
     )
     return db.scalar(stmt.execution_options(populate_existing=True))
+
+
+def _publisher_is_active():
+    """BR-1: eserin yayınevinde askıya alınmamış en az bir Yayınevi Yetkilisi vardır."""
+    return exists().where(
+        User.organization_id == Work.publisher_org_id,
+        User.role == UserRole.PUBLISHER_STAFF,
+        User.is_active.is_(True),
+    )
+
+
+def _licensee_view(resp: WorkResponse) -> WorkResponse:
+    """FR-4.5.6: Lisans Alıcısına yazar payı, iç pay oranları, e-postalar ve revizyon bilgisi gösterilmez."""
+    for author in resp.authors:
+        author.email = None
+        author.split_percent = None
+    if resp.current_terms is not None:
+        resp.current_terms.author_share_pct = None
+        resp.current_terms.publisher_share_pct = None
+        resp.current_terms.revision_note = None
+        resp.current_terms.approvals = []
+    resp.terms_versions = []
+    resp.pending_invitations = []
+    return resp
+
+
+def _serialize_for(db: Session, work: Work, user: User) -> WorkResponse:
+    resp = _serialize_work(db, work)
+    return _licensee_view(resp) if user.role == UserRole.LICENSEE else resp
 
 
 def _serialize_work(db: Session, work: Work) -> WorkResponse:
@@ -99,11 +153,25 @@ def _serialize_work(db: Session, work: Work) -> WorkResponse:
             for link in work.author_links
         ],
         pending_invitations=[InvitationResponse.model_validate(inv) for inv in pending_invites],
-        current_terms=(
-            LicenseTermsResponse.model_validate(current_terms) if current_terms else None
-        ),
-        terms_versions=[LicenseTermsResponse.model_validate(t) for t in terms_sorted],
+        current_terms=_terms_response(current_terms) if current_terms else None,
+        terms_versions=[_terms_response(t) for t in terms_sorted],
     )
+
+
+def _terms_response(terms: LicenseTerms) -> LicenseTermsResponse:
+    """Koşul sürümünü döndürür; revizyon önerilerine yayınevine düşecek tutarı ekler (FR-4.4.5)."""
+    resp = LicenseTermsResponse.model_validate(terms)
+    for approval in resp.approvals:
+        if approval.proposed_author_share_pct is None and approval.proposed_fee_amount is None:
+            continue
+        fee = approval.proposed_fee_amount if approval.proposed_fee_amount is not None else terms.fee_amount
+        share = (
+            Decimal(approval.proposed_author_share_pct)
+            if approval.proposed_author_share_pct is not None
+            else terms.author_share_pct
+        )
+        approval.proposed_publisher_amount = publisher_amount_for(fee_amount=fee, author_share_pct=share)
+    return resp
 
 
 def _create_invitation(
@@ -131,30 +199,51 @@ def _create_invitation(
 
 
 def _send_invitation_email(email: str, work: Work, raw_token: str) -> None:
+    # Tablo 35: yayınevi adı, eser başlığı ve davet kodlu kayıt bağlantısı
     invite_url = f"{ayarlar().uygulama_adresi}/register?invitation_token={raw_token}"
     send_transactional_email(
         to_email=email,
         subject=f"EserLisans yazar daveti: {work.title}",
         body=(
-            f"'{work.title}' (ISBN: {work.isbn}) eseri için yazar olarak davet edildiniz. "
-            f"Kayıt olup koşulları incelemek için bağlantı: {invite_url}"
+            f"{_publisher_name(work)}, '{work.title}' (ISBN: {work.isbn}) eserinin yazarı olarak sizi "
+            "EserLisans'a davet etti.\n"
+            "Davet kodu 14 gün geçerlidir ve yalnızca bu e-posta adresiyle kullanılabilir.\n"
+            f"Kayıt bağlantısı: {invite_url}"
         ),
     )
 
 
-def _ensure_work_visible(work: Work, user: User) -> None:
-    if user.role == UserRole.ADMIN:
-        return
+def _publisher_name(work: Work) -> str:
+    return work.publisher.name if work.publisher else "Yayınevi"
+
+
+def _notify_authors_for_approval(work: Work, authors: list[User], event_text: str) -> None:
+    """Tablo 35: eser kaydedildi ya da koşullar değişti → yayınevi adı, başlık, onay sayfası bağlantısı."""
+    for author in authors:
+        send_transactional_email(
+            to_email=author.email,
+            subject=f"Onayınızı bekleyen eser: {work.title}",
+            body=(
+                f"{_publisher_name(work)}, '{work.title}' (ISBN: {work.isbn}) eseri için {event_text}.\n"
+                "İzin seviyesi ve lisans koşullarını onaylayabilir ya da revizyon isteyebilirsiniz.\n"
+                f"Onay sayfası: {ayarlar().uygulama_adresi}/author"
+            ),
+        )
+
+
+def _ensure_work_visible(db: Session, work: Work, user: User) -> None:
+    """FR-4.5.7: Sistem Yöneticisi eser ayrıntısı görmez; görünmeyen eser için 404 (Tablo 37)."""
     if user.role == UserRole.PUBLISHER_STAFF and work.publisher_org_id == user.organization_id:
         return
     if user.role == UserRole.AUTHOR and any(link.author_id == user.id for link in work.author_links):
         return
-    if user.role == UserRole.LICENSEE and work.status == WorkStatus.LICENSABLE:
+    if (
+        user.role == UserRole.LICENSEE
+        and work.status == WorkStatus.LICENSABLE
+        and db.scalar(select(_publisher_is_active()))
+    ):
         return
-    raise HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN,
-        detail="Bu eseri görüntüleme yetkiniz bulunmamaktadır.",
-    )
+    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Eser bulunamadı.")
 
 
 @router.get(
@@ -164,7 +253,7 @@ def _ensure_work_visible(work: Work, user: User) -> None:
 )
 def lookup_isbn(
     isbn: str,
-    _: User = Depends(require_approved_publisher),
+    _: User = Depends(require_publisher),
     db: Session = Depends(get_db),
 ) -> IsbnLookupResponse:
     try:
@@ -193,13 +282,13 @@ def lookup_isbn(
 def lookup_author(
     author_code: str | None = Query(default=None),
     email: str | None = Query(default=None),
-    _: User = Depends(require_approved_publisher),
+    _: User = Depends(require_publisher),
     db: Session = Depends(get_db),
 ) -> AuthorLookupResponse:
     if not author_code and not email:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="author_code veya email parametresi verilmelidir.",
+            detail="Yazar ID veya e-posta adresi girilmelidir.",
         )
 
     stmt = select(User).where(User.role == UserRole.AUTHOR, User.is_active.is_(True))
@@ -232,7 +321,7 @@ def lookup_author(
 def create_work(
     payload: WorkCreateRequest,
     request: Request,
-    publisher_user: User = Depends(require_approved_publisher),
+    publisher_user: User = Depends(require_publisher),
     db: Session = Depends(get_db),
 ) -> WorkResponse:
     try:
@@ -252,7 +341,7 @@ def create_work(
     if not resolved_title:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Künye dış servislerde bulunamadı; eser başlığını (title) elle girmelisiniz.",
+            detail="Künye dış servislerde bulunamadı; eser başlığını elle girmelisiniz.",
         )
 
     metadata_source = lookup.metadata_source if lookup.found else WorkMetadataSource.MANUAL
@@ -296,12 +385,13 @@ def create_work(
                 )
         elif author_in.email:
             norm_email = author_in.email.strip().lower()
-            author = db.scalar(
-                select(User).where(
-                    User.role == UserRole.AUTHOR,
-                    func.lower(User.email) == norm_email,
+            author = db.scalar(select(User).where(func.lower(User.email) == norm_email))
+            # FR-4.2.8: yazar rolünde olmayan bir hesaba ait e-posta reddedilir.
+            if author is not None and author.role != UserRole.AUTHOR:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"{norm_email} adresi yazar rolünde olmayan bir hesaba ait; bu kişi yazar olarak seçilemez.",
                 )
-            )
             if author is None:
                 if norm_email in seen_invite_emails:
                     raise HTTPException(
@@ -387,15 +477,7 @@ def create_work(
     # İşlem bildirimleri (BFR-31)
     for invite_email, raw_token in sent_invites:
         _send_invitation_email(invite_email, work, raw_token)
-    for author, _ in resolved_authors:
-        send_transactional_email(
-            to_email=author.email,
-            subject=f"Onayınızı bekleyen eser kaydı: {work.title}",
-            body=(
-                f"'{work.title}' (ISBN: {work.isbn}) eseri yayınevi tarafından kaydedildi. "
-                "İzin seviyesi ve lisans koşullarını panelinizden onaylayabilir veya revizyon talep edebilirsiniz."
-            ),
-        )
+    _notify_authors_for_approval(work, [author for author, _ in resolved_authors], "eser kaydı oluşturdu")
 
     loaded = _load_work(db, work.id)
     assert loaded is not None
@@ -414,7 +496,8 @@ def list_and_search_works(
     isbn: str | None = Query(default=None),
     permission_level: PermissionLevel | None = Query(default=None),
     work_status: WorkStatus | None = Query(default=None, alias="status"),
-    current_user: User = Depends(get_current_user),
+    limit: int = Query(default=50, ge=1, le=200, description="En çok sonuç (FR-4.5.4)"),
+    current_user: User = Depends(require_roles(UserRole.LICENSEE, UserRole.PUBLISHER_STAFF, UserRole.AUTHOR)),
     db: Session = Depends(get_db),
 ) -> list[WorkResponse]:
     stmt = select(Work).options(
@@ -425,7 +508,8 @@ def list_and_search_works(
 
     # BFR-14: Rol bazlı görünürlük
     if current_user.role == UserRole.LICENSEE:
-        stmt = stmt.where(Work.status == WorkStatus.LICENSABLE)
+        # FR-4.5.1, BR-1: yazarların onayladığı, "Kullanılamaz" olmayan ve yayınevi askıda olmayan eserler
+        stmt = stmt.where(Work.status == WorkStatus.LICENSABLE, _publisher_is_active())
     elif current_user.role == UserRole.PUBLISHER_STAFF:
         stmt = stmt.where(Work.publisher_org_id == current_user.organization_id)
     elif current_user.role == UserRole.AUTHOR:
@@ -444,7 +528,7 @@ def list_and_search_works(
             pass
         stmt = stmt.where(Work.isbn == cleaned_isbn)
 
-    works = list(db.scalars(stmt.order_by(Work.created_at.desc()).execution_options(populate_existing=True)).all())
+    works = list(db.scalars(stmt.execution_options(populate_existing=True)).all())
 
     # Türkçe karakter duyarlı (İ/ı/ş/ğ/ç/ö/ü/â) filtreleme (SCRUM-85)
     q_norm = normalize_turkish(q)
@@ -482,7 +566,9 @@ def list_and_search_works(
 
         filtered.append(work)
 
-    return [_serialize_work(db, w) for w in filtered]
+    # FR-4.5.4: başlığa göre (Türkçe karakter duyarlı) sıralama, varsayılan 50 / en çok 200 sonuç
+    filtered.sort(key=lambda w: (normalize_turkish(w.title), w.id))
+    return [_serialize_for(db, w, current_user) for w in filtered[:limit]]
 
 
 @router.get(
@@ -498,8 +584,8 @@ def get_work_detail(
     work = _load_work(db, work_id)
     if work is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Eser bulunamadı.")
-    _ensure_work_visible(work, current_user)
-    return _serialize_work(db, work)
+    _ensure_work_visible(db, work, current_user)
+    return _serialize_for(db, work, current_user)
 
 
 @router.post(
@@ -512,7 +598,7 @@ def propose_new_terms(
     work_id: int,
     payload: TermsProposalInput,
     request: Request,
-    publisher_user: User = Depends(require_approved_publisher),
+    publisher_user: User = Depends(require_publisher),
     db: Session = Depends(get_db),
 ) -> WorkResponse:
     work = _load_work(db, work_id)
@@ -566,12 +652,9 @@ def propose_new_terms(
     )
     db.commit()
 
-    for link in work.author_links:
-        send_transactional_email(
-            to_email=link.author.email,
-            subject=f"Eser koşulları güncellendi (v{new_terms.version_no}): {work.title}",
-            body="Yayınevi yeni lisans koşulları önerdi. Lütfen panelinizden inceleyip kararınızı bildirin.",
-        )
+    _notify_authors_for_approval(
+        work, [link.author for link in work.author_links], f"yeni lisans koşulları önerdi ({new_terms.version_no}. sürüm)"
+    )
 
     loaded = _load_work(db, work.id)
     assert loaded is not None
@@ -608,7 +691,7 @@ def decide_on_terms(
     if terms.status != TermsStatus.PROPOSED:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Bu koşul sürümü artık onay beklemiyor (mevcut durum: {terms.status.value}).",
+            detail=f"Bu koşul sürümü artık onay beklemiyor (mevcut durum: {TERMS_STATUS_TR[terms.status]}).",
         )
 
     existing_approval = db.scalar(
@@ -631,7 +714,9 @@ def decide_on_terms(
             terms_id=terms.id,
             author_id=author_user.id,
             decision=payload.decision,
-            comment=payload.comment,
+            comment=payload.comment.strip() if payload.comment else None,
+            proposed_author_share_pct=payload.proposed_author_share_pct,
+            proposed_fee_amount=payload.proposed_fee_amount,
         )
     )
     db.flush()
@@ -652,6 +737,7 @@ def decide_on_terms(
             ).all()
         }
         required_author_ids = {link.author_id for link in work.author_links}
+        _expire_stale_invitations(db, work.id)
         pending_invite_count = db.scalar(
             select(func.count(Invitation.id)).where(
                 Invitation.work_id == work.id,
@@ -659,8 +745,14 @@ def decide_on_terms(
             )
         )
 
-        # BFR-12: Tüm yazarlar onayladığında ve bekleyen davet kalmadığında kesinleşir
-        if required_author_ids.issubset(approved_author_ids) and (pending_invite_count or 0) == 0:
+        # BFR-12: Tüm yazarlar onayladığında ve bekleyen davet kalmadığında kesinleşir;
+        # yazar payları toplamı tam %100 değilse eser lisansa açılmaz (ödemede pay hesabı bozulur).
+        split_total = sum((link.split_percent for link in work.author_links), Decimal("0"))
+        if (
+            required_author_ids.issubset(approved_author_ids)
+            and (pending_invite_count or 0) == 0
+            and split_total == Decimal("100")
+        ):
             terms.status = TermsStatus.APPROVED
             work.status = (
                 WorkStatus.UNAVAILABLE
@@ -680,19 +772,33 @@ def decide_on_terms(
             "terms_status": terms.status.value,
             "work_status": work.status.value,
             "comment": payload.comment,
+            "proposed_author_share_pct": payload.proposed_author_share_pct,
+            "proposed_fee_amount": (
+                str(payload.proposed_fee_amount) if payload.proposed_fee_amount is not None else None
+            ),
         },
         ip_address=get_client_ip(request),
     )
     db.commit()
 
     if work.publisher:
+        is_revision = payload.decision == ApprovalDecision.REVISION_REQUESTED
+        decision_text = "revizyon istedi" if is_revision else "koşulları onayladı"
+        lines = [
+            f"Yazar {author_user.first_name} {author_user.last_name}, '{work.title}' eseri için "
+            f"{terms.version_no}. koşul sürümünde {decision_text}.",
+        ]
+        if is_revision:
+            lines.append(f"Açıklama: {payload.comment.strip()}")
+            if payload.proposed_author_share_pct is not None:
+                lines.append(f"Önerilen yazar payı: %{payload.proposed_author_share_pct}")
+            if payload.proposed_fee_amount is not None:
+                lines.append(f"Önerilen lisans bedeli: {format_tl(payload.proposed_fee_amount)}")
+        lines.append(f"Eserler sayfası: {ayarlar().uygulama_adresi}/publisher")
         send_transactional_email(
             to_email=work.publisher.corporate_email,
-            subject=f"Yazar kararı ({payload.decision.value}): {work.title}",
-            body=(
-                f"Yazar {author_user.first_name} {author_user.last_name}, '{work.title}' eseri için "
-                f"v{terms.version_no} teklifinde '{payload.decision.value}' kararı verdi."
-            ),
+            subject=f"Yazar kararı: {work.title}",
+            body="\n".join(lines),
         )
 
     loaded = _load_work(db, work.id)
@@ -780,12 +886,40 @@ def invite_author_to_work(
     work_id: int,
     payload: AuthorInviteRequest,
     request: Request,
-    publisher_user: User = Depends(require_approved_publisher),
+    publisher_user: User = Depends(require_publisher),
     db: Session = Depends(get_db),
 ) -> Invitation:
     work = _load_work(db, work_id)
     if work is None or work.publisher_org_id != publisher_user.organization_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Eser bulunamadı.")
+
+    # Pay toplamı %100'ü aşmasın: yeni yazar yalnızca onay bekleyen esere, boşta kalan payla eklenir.
+    # (Lisansa açık esere yazar eklemek yeni koşul sürümü gerektirir; aksi hâlde ödeme anında
+    # pay hesabı bozulur.)
+    if work.status != WorkStatus.PENDING_APPROVAL:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Yazar daveti yalnızca onay bekleyen eserler için gönderilebilir.",
+        )
+    _expire_stale_invitations(db, work.id)
+    open_invite_total = sum(
+        (
+            inv.split_percent
+            for inv in db.scalars(
+                select(Invitation).where(
+                    Invitation.work_id == work.id,
+                    Invitation.status == InvitationStatus.PENDING,
+                )
+            ).all()
+        ),
+        Decimal("0"),
+    )
+    linked_total = sum((link.split_percent for link in work.author_links), Decimal("0"))
+    if linked_total + open_invite_total + payload.split_percent > Decimal("100"):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Yazar payları toplamı %100'ü aşamaz.",
+        )
 
     norm_email = payload.email.strip().lower()
     existing_pending = db.scalar(

@@ -39,6 +39,9 @@ export function AuthorPanel() {
   // Revizyon talebi kutusu
   const [revisingWorkId, setRevisingWorkId] = useState<number | null>(null);
   const [revisionComment, setRevisionComment] = useState('');
+  // FR-4.4.3: isteğe bağlı önerilen yazar payı (tam sayı) ve bedel (TL)
+  const [proposedShare, setProposedShare] = useState('');
+  const [proposedFee, setProposedFee] = useState('');
 
   // Lisans talebi ret kutusu
   const [rejectingReqId, setRejectingReqId] = useState<number | null>(null);
@@ -79,8 +82,14 @@ export function AuthorPanel() {
     decision: 'approved' | 'revision_requested',
     comment?: string
   ) => {
-    if (decision === 'revision_requested' && !(comment || '').trim()) {
-      setError('Revizyon talebi için açıklama yazmalısınız.');
+    const isRevision = decision === 'revision_requested';
+    const trimmedComment = (comment || '').trim();
+    if (isRevision && (trimmedComment.length < 5 || trimmedComment.length > 1000)) {
+      setError('Revizyon açıklaması 5 ile 1000 karakter arasında olmalıdır.');
+      return;
+    }
+    if (isRevision && proposedShare.trim() && !/^(100|[1-9]?\d)$/.test(proposedShare.trim())) {
+      setError('Önerilen yazar payı 0 ile 100 arasında bir tam sayı olmalıdır.');
       return;
     }
     setError('');
@@ -92,13 +101,21 @@ export function AuthorPanel() {
           method: 'POST',
           body: JSON.stringify({
             decision,
-            comment: comment?.trim() || null,
+            comment: trimmedComment || null,
+            ...(isRevision && proposedShare.trim()
+              ? { proposed_author_share_pct: Number(proposedShare.trim()) }
+              : {}),
+            ...(isRevision && proposedFee.trim()
+              ? { proposed_fee_amount: proposedFee.trim().replace(',', '.') }
+              : {}),
           }),
         }
       );
       setWorks((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
       setRevisingWorkId(null);
       setRevisionComment('');
+      setProposedShare('');
+      setProposedFee('');
       setFeedback(
         decision === 'approved'
           ? `"${updated.title}" koşulları onaylandı.`
@@ -109,9 +126,14 @@ export function AuthorPanel() {
     }
   };
 
+  // UI-4: eseri kullanıma kapatma ikinci onay ister
+  const [closingWork, setClosingWork] = useState<Work | null>(null);
+  const [closingBusy, setClosingBusy] = useState(false);
+
   const handleMarkUnavailable = async (work: Work) => {
     setError('');
     setFeedback('');
+    setClosingBusy(true);
     try {
       const updated = await apiFetch<Work>(
         `/api/works/${work.id}/mark-unavailable`,
@@ -123,9 +145,12 @@ export function AuthorPanel() {
         }
       );
       setWorks((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
-      setFeedback(`"${updated.title}" tek tıkla "Kullanılamaz" olarak işaretlendi.`);
+      setFeedback(`"${updated.title}" yapay zekâ eğitimine kapatıldı.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'İşlem başarısız.');
+    } finally {
+      setClosingBusy(false);
+      setClosingWork(null);
     }
   };
 
@@ -186,7 +211,7 @@ export function AuthorPanel() {
     try {
       await downloadAuthenticatedFile(
         '/api/reports/licenses/export',
-        'yazar_lisans_raporu.csv'
+        'eserlisans-lisans-raporu.csv'
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'CSV indirilemedi.');
@@ -206,7 +231,17 @@ export function AuthorPanel() {
   ).length;
 
   return (
-    <DashboardLayout title="Yazar Paneli">
+    <DashboardLayout
+      title="Yazar Paneli"
+      nav={[
+        { key: 'works', label: <>Eserlerim & Koşul Onayları ({pendingTermsCount})</> },
+        { key: 'requests', label: <>Lisans Talepleri ({pendingReqCount})</> },
+        { key: 'revenue', label: <>Gelir Payım & Raporlar</> },
+        { key: 'audit', label: <>İşlem Geçmişi</> },
+      ]}
+      activeNav={activeTab}
+      onNavigate={setActiveTab}
+    >
       <div className="stats-grid">
         <div className="stat-card accent-indigo">
           <div className="stat-label">Benzersiz Yazar Kodunuz</div>
@@ -233,36 +268,6 @@ export function AuthorPanel() {
         </div>
       </div>
 
-      <nav className="tabs" aria-label="Yazar paneli sekmeleri">
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'works' ? 'active' : ''}`}
-          onClick={() => setActiveTab('works')}
-        >
-          Eserlerim & Koşul Onayları ({pendingTermsCount})
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'requests' ? 'active' : ''}`}
-          onClick={() => setActiveTab('requests')}
-        >
-          Lisans Talepleri ({pendingReqCount})
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'revenue' ? 'active' : ''}`}
-          onClick={() => setActiveTab('revenue')}
-        >
-          Gelir Payım & Raporlar
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'audit' ? 'active' : ''}`}
-          onClick={() => setActiveTab('audit')}
-        >
-          İşlem Geçmişi
-        </button>
-      </nav>
 
       {error && (
         <div className="error-box" role="alert">
@@ -331,6 +336,35 @@ export function AuthorPanel() {
                                   }
                                   placeholder="Örn: Yazar payının %65 olmasını talep ediyorum."
                                 />
+                              </div>
+                              <div className="form-grid">
+                                <div className="form-group">
+                                  <label htmlFor={`rev-share-${w.id}`}>
+                                    Önerilen yazar payı (%, isteğe bağlı)
+                                  </label>
+                                  <input
+                                    id={`rev-share-${w.id}`}
+                                    type="number"
+                                    min={0}
+                                    max={100}
+                                    step={1}
+                                    value={proposedShare}
+                                    onChange={(e) => setProposedShare(e.target.value)}
+                                  />
+                                </div>
+                                <div className="form-group">
+                                  <label htmlFor={`rev-fee-${w.id}`}>
+                                    Önerilen lisans bedeli (TL, isteğe bağlı)
+                                  </label>
+                                  <input
+                                    id={`rev-fee-${w.id}`}
+                                    type="number"
+                                    min={0}
+                                    step="0.01"
+                                    value={proposedFee}
+                                    onChange={(e) => setProposedFee(e.target.value)}
+                                  />
+                                </div>
                               </div>
                               <div className="action-group">
                                 <button
@@ -421,9 +455,9 @@ export function AuthorPanel() {
                               <button
                                 type="button"
                                 className="btn-danger"
-                                onClick={() => handleMarkUnavailable(w)}
+                                onClick={() => setClosingWork(w)}
                               >
-                                Kullanılamaz Yap
+                                Eserimi kullanıma kapat
                               </button>
                             )}
                           </div>
@@ -473,6 +507,8 @@ export function AuthorPanel() {
                               <code className="code-pill">
                                 {req.license.license_number}
                               </code>
+                              {/* FR-4.9.4 */}
+                              <span className="muted-text"> · {req.usage_report_count} kullanım raporu</span>
                             </div>
                           )}
                           {rejectingReqId === req.id && (
@@ -593,7 +629,7 @@ export function AuthorPanel() {
                 className="btn-primary"
                 onClick={handleExportCsv}
               >
-                CSV Olarak İndir
+                Lisans raporunu indir (CSV)
               </button>
             </div>
 
@@ -661,28 +697,28 @@ export function AuthorPanel() {
             <h2>Ödeme Bazlı Yazar Paylarım</h2>
             {!revenue || revenue.items.length === 0 ? (
               <div className="empty-state">
-                Henüz tahakkuk etmiş gelir payınız yok.
+                Henüz gelir payınız yok.
               </div>
             ) : (
               <div className="table-wrap">
                 <table className="data-table">
                   <thead>
                     <tr>
-                      <th>Ödeme #</th>
-                      <th>Efektif Oran</th>
-                      <th>Tutar</th>
                       <th>Tarih</th>
+                      <th>Eser</th>
+                      <th>Lisans Bedeli</th>
+                      <th>Pay Tutarı</th>
                     </tr>
                   </thead>
                   <tbody>
                     {revenue.items.map((item) => (
                       <tr key={item.id}>
-                        <td>#{item.payment_id}</td>
-                        <td>%{item.share_percent}</td>
+                        <td>{formatDateTime(item.created_at)}</td>
+                        <td>{item.work_title ?? '—'}</td>
+                        <td>{item.fee_amount !== null ? formatMoney(item.fee_amount) : '—'}</td>
                         <td>
                           <strong>{formatMoney(item.amount)}</strong>
                         </td>
-                        <td>{formatDateTime(item.created_at)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -694,6 +730,37 @@ export function AuthorPanel() {
       )}
 
       {activeTab === 'audit' && <AuditLogSection />}
+
+      {closingWork && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="close-work-title">
+          <div className="modal-card">
+            <h2 id="close-work-title">Eseri kullanıma kapat</h2>
+            <p>
+              <strong>{closingWork.title}</strong> yapay zekâ eğitimine kapatılacak: arama sonuçlarından
+              çıkar ve yeni lisans talebi alamaz. Mevcut aktif lisanslar süreleri bitene kadar geçerli
+              kalır. Devam etmek istiyor musunuz?
+            </p>
+            <div className="action-group">
+              <button
+                type="button"
+                className="btn-danger"
+                disabled={closingBusy}
+                onClick={() => handleMarkUnavailable(closingWork)}
+              >
+                {closingBusy ? 'Kapatılıyor…' : 'Evet, kullanıma kapat'}
+              </button>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={closingBusy}
+                onClick={() => setClosingWork(null)}
+              >
+                Vazgeç
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {usageReports !== null && (
         <div className="modal-backdrop" role="dialog" aria-modal="true">
