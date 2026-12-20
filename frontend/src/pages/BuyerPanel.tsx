@@ -304,7 +304,17 @@ export function BuyerPanel() {
   ).length;
 
   return (
-    <DashboardLayout title="Lisans Alıcısı Paneli">
+    <DashboardLayout
+      title="Lisans Alıcısı Paneli"
+      nav={[
+        { key: 'catalog', label: <>Eser Kataloğu</> },
+        { key: 'requests', label: <>Taleplerim & Ödeme ({requests.length})</> },
+        { key: 'usage', label: <>Kullanım Beyanları</> },
+        { key: 'audit', label: <>İşlem Geçmişi</> },
+      ]}
+      activeNav={activeTab}
+      onNavigate={setActiveTab}
+    >
       <div className="stats-grid">
         <div className="stat-card">
           <div className="stat-label">Lisanslanabilir Eserler</div>
@@ -320,36 +330,6 @@ export function BuyerPanel() {
         </div>
       </div>
 
-      <nav className="tabs" aria-label="Lisans alıcısı sekmeleri">
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'catalog' ? 'active' : ''}`}
-          onClick={() => setActiveTab('catalog')}
-        >
-          Eser Kataloğu
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'requests' ? 'active' : ''}`}
-          onClick={() => setActiveTab('requests')}
-        >
-          Taleplerim & Ödeme ({requests.length})
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'usage' ? 'active' : ''}`}
-          onClick={() => setActiveTab('usage')}
-        >
-          Kullanım Beyanları
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'audit' ? 'active' : ''}`}
-          onClick={() => setActiveTab('audit')}
-        >
-          İşlem Geçmişi
-        </button>
-      </nav>
 
       {error && (
         <div className="error-box" role="alert">
@@ -582,6 +562,9 @@ export function BuyerPanel() {
                               <div className="muted-text" style={{ marginTop: 4 }}>
                                 {formatDate(req.license.starts_on)} –{' '}
                                 {formatDate(req.license.ends_on)}
+                              </div>
+                              <div className="muted-text">
+                                {req.usage_report_count} kullanım raporu bildirildi
                               </div>
                             </div>
                           )}
@@ -841,13 +824,38 @@ export function BuyerPanel() {
               <strong>ÖRNEK SÖZLEŞME UYARISI (FSEK md. 52 — Pilot Sürüm):</strong>{' '}
               Bu metin akademik pilot uygulama kapsamında hazırlanmış örnek
               sözleşmedir ve gerçek hukuki hak devri niteliği taşımaz. Lisans
-              Alıcısı, eseri yalnızca onaylanan izin kapsamı (
-              {INTENDED_USE_LABELS[contractModalReq.intended_use]}) dahilinde,
-              belirlenen süre ({contractModalReq.duration_months ?? 36} ay)
-              boyunca yapay zekâ eğitiminde kullanmayı ve dönemlik kullanım
-              beyanlarını eksiksiz bildirmeyi taahhüt eder. Eserin tam metninin
-              üçüncü taraflarla paylaşılması yasaktır.
+              Alıcısı, eseri yalnızca aşağıdaki koşullarla yapay zekâ eğitiminde
+              kullanmayı ve dönemlik kullanım beyanlarını eksiksiz bildirmeyi taahhüt
+              eder. Eserin tam metninin üçüncü taraflarla paylaşılması yasaktır.
             </div>
+            {/* FR-4.7.1: eser, lisanslanan hak, izin seviyesi, süre, bedel, kullanım amacı */}
+            <dl className="contract-terms">
+              <dt>Eser</dt>
+              <dd>
+                {contractModalReq.work_title} (ISBN: {contractModalReq.work_isbn})
+              </dd>
+              <dt>Lisanslanan hak</dt>
+              <dd>Eserin yapay zekâ modeli eğitiminde kullanılması (münhasır olmayan)</dd>
+              <dt>İzin seviyesi</dt>
+              <dd>
+                {contractModalReq.permission_level
+                  ? PERMISSION_LABELS[contractModalReq.permission_level]
+                  : '—'}
+              </dd>
+              <dt>Süre</dt>
+              <dd>{contractModalReq.duration_months ?? 36} ay</dd>
+              <dt>Lisans bedeli</dt>
+              <dd>
+                {contractModalReq.fee_amount !== null
+                  ? formatMoney(contractModalReq.fee_amount, contractModalReq.currency)
+                  : '—'}
+              </dd>
+              <dt>Kullanım amacı</dt>
+              <dd>
+                {INTENDED_USE_LABELS[contractModalReq.intended_use]} —{' '}
+                {contractModalReq.purpose_description}
+              </dd>
+            </dl>
             <form onSubmit={handleAcceptContract}>
               <label className="checkbox-row" htmlFor="contract-accept">
                 <input

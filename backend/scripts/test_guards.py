@@ -16,7 +16,6 @@ from app.models import (
     Work,
 )
 from app.models.enums import (
-    ApprovalStatus,
     IntendedUse,
     OrganizationType,
     PaymentProvider,
@@ -51,7 +50,6 @@ def main() -> None:
             name="Guard Test Yayinevi",
             tax_or_mersis_no="9999999991",
             corporate_email="guard@yayinevi.example",
-            approval_status=ApprovalStatus.APPROVED,
         )
         pub_user = User(
             email="guard_pub@example.org",

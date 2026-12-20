@@ -34,7 +34,7 @@ from app.models import (
     RequestApproval, RevenueShare, TermsApproval, UsageReport, User, Work, WorkAuthor,
 )
 from app.models.enums import (
-    AiUsageType,ApprovalDecision, ApprovalParty, ApprovalStatus, CatalogSource, IntendedUse, InvitationStatus,
+    AiUsageType,ApprovalDecision, ApprovalParty, CatalogSource, IntendedUse, InvitationStatus,
     OrganizationType, PaymentFailureReason, PaymentProvider, PaymentStatus, PermissionLevel,
     RecipientType, RequestDecision, RequestStatus, TermsStatus, UserRole, WorkMetadataSource,
     WorkStatus,
@@ -141,8 +141,7 @@ def get_or_create_org(session: Session, *, tax_no: str, **fields) -> tuple[Organ
     org = session.scalar(select(Organization).where(Organization.tax_or_mersis_no == tax_no))
     if org:
         return org, False
-    org = Organization(tax_or_mersis_no=tax_no, approval_status=ApprovalStatus.APPROVED,
-                       reviewed_at=NOW, **fields)
+    org = Organization(tax_or_mersis_no=tax_no, **fields)
     session.add(org)
     session.flush()
     return org, True

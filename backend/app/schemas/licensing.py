@@ -11,6 +11,7 @@ from app.models.enums import (
     PaymentFailureReason,
     PaymentProvider,
     PaymentStatus,
+    PermissionLevel,
     RecipientType,
     RequestDecision,
     RequestStatus,
@@ -30,7 +31,7 @@ class LicenseRequestDecisionInput(BaseModel):
     @model_validator(mode="after")
     def require_comment_on_reject(self) -> "LicenseRequestDecisionInput":
         if self.decision == RequestDecision.REJECTED and not (self.comment or "").strip():
-            raise ValueError("Reddetme kararında gerekçe (comment) belirtilmesi zorunludur.")
+            raise ValueError("Reddetme kararında gerekçe belirtilmesi zorunludur.")
         return self
 
 
@@ -93,6 +94,10 @@ class RevenueShareResponse(BaseModel):
     share_percent: Decimal
     amount: Decimal
     created_at: datetime
+    # UC-13 adım 4: tarih, eser, lisans bedeli ve pay tutarı
+    work_id: int | None = None
+    work_title: str | None = None
+    fee_amount: Decimal | None = None
 
 
 class PaymentResponse(BaseModel):
@@ -129,6 +134,7 @@ class LicenseRequestResponse(BaseModel):
     fee_amount: Decimal | None = None
     currency: str = "TRY"
     duration_months: int | None = None
+    permission_level: PermissionLevel | None = None
     licensee_user_id: int
     licensee_org_id: int | None = None
     intended_use: IntendedUse
@@ -138,6 +144,7 @@ class LicenseRequestResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     approvals: list[RequestApprovalResponse] = []
+    usage_report_count: int = 0
     license: LicenseResponse | None = None
     payments: list[PaymentResponse] = []
 
@@ -146,8 +153,3 @@ class RevenueSummaryResponse(BaseModel):
     total_amount: Decimal
     count: int
     items: list[RevenueShareResponse]
-
-
-class ExpireLicensesResponse(BaseModel):
-    expired_count: int
-    reminded_count: int

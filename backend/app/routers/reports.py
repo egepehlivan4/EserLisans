@@ -1,7 +1,9 @@
 """Kullanım raporu (UC15), işlem geçmişi (UC16) ve lisans raporu dışa aktarma (UC17)."""
 import csv
+from datetime import datetime
 from decimal import Decimal
 import io
+import re
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import select
@@ -10,6 +12,13 @@ from sqlalchemy.orm import Session, selectinload
 from app.api.deps import get_current_user, require_roles
 from app.core.audit import get_client_ip, record_audit
 from app.core.email import send_transactional_email
+from app.core.turkce import (
+    INTENDED_USE_TR,
+    ISTANBUL,
+    PERMISSION_LEVEL_TR,
+    REQUEST_STATUS_TR,
+    format_date_tr,
+)
 from app.database import get_db
 from app.models.audit import AuditLog
 from app.models.catalog import Work, WorkAuthor
@@ -47,9 +56,8 @@ def _load_license(db: Session, license_id: int) -> License | None:
 
 
 def _ensure_license_visible(lic: License, user: User) -> None:
+    """FR-4.9.3: kullanım raporları hak sahiplerine ve alıcıya; Sistem Yöneticisine gösterilmez (404)."""
     req = lic.request
-    if user.role == UserRole.ADMIN:
-        return
     if user.role == UserRole.LICENSEE and req.licensee_user_id == user.id:
         return
     if user.role == UserRole.PUBLISHER_STAFF and req.work.publisher_org_id == user.organization_id:
@@ -58,10 +66,7 @@ def _ensure_license_visible(lic: License, user: User) -> None:
         link.author_id == user.id for link in req.work.author_links
     ):
         return
-    raise HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN,
-        detail="Bu lisansın kullanım raporlarını görüntüleme yetkiniz bulunmamaktadır.",
-    )
+    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lisans bulunamadı.")
 
 
 @router.post(
@@ -92,8 +97,8 @@ def submit_usage_report(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(
-                "Kullanım raporu yalnızca 'active' durumundaki lisanslar için bildirilebilir "
-                f"(mevcut durum: {lic.request.status.value})."
+                "Kullanım raporu yalnızca “Aktif” durumdaki lisanslar için bildirilebilir "
+                f"(mevcut durum: {REQUEST_STATUS_TR[lic.request.status]})."
             ),
         )
 
@@ -160,7 +165,8 @@ def list_usage_reports(
     if lic is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lisans bulunamadı.")
     _ensure_license_visible(lic, current_user)
-    return sorted(lic.usage_reports, key=lambda r: r.reported_at, reverse=True)
+    # FR-4.9.3: bildirim tarihi sırasıyla
+    return sorted(lic.usage_reports, key=lambda r: (r.reported_at, r.id))
 
 
 @router.get(
@@ -175,7 +181,7 @@ def list_audit_logs(
     offset: int = Query(default=0, ge=0),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-) -> list[AuditLog]:
+) -> list[AuditLogResponse]:
     stmt = select(AuditLog)
 
     # BFR-29: Sistem Yöneticisi tüm kayıtları, diğer roller yalnızca kendi işlemlerini görür
@@ -188,7 +194,56 @@ def list_audit_logs(
         stmt = stmt.where(AuditLog.entity_type == entity_type)
 
     stmt = stmt.order_by(AuditLog.occurred_at.desc(), AuditLog.id.desc()).offset(offset).limit(limit)
-    return list(db.scalars(stmt).all())
+    rows = [AuditLogResponse.model_validate(row) for row in db.scalars(stmt).all()]
+    if current_user.role == UserRole.ADMIN:
+        # FR-4.10.5, BR-10: ticari gizlilik — bedel ve pay alanları yöneticiye gösterilmez.
+        # Yanıt nesneleri kopyadır; audit_log satırları değişmez (FR-4.10.4).
+        for item in rows:
+            item.old_value = _redact_commercial(item.old_value)
+            item.new_value = _redact_commercial(item.new_value)
+    return rows
+
+
+# Lisans bedeli ve gelir paylaşım oranı/tutarı taşıyan alan adları (FR-4.10.5)
+COMMERCIAL_KEYS = frozenset(
+    {
+        "fee_amount",
+        "amount",
+        "author_share_pct",
+        "publisher_share_pct",
+        "split_percent",
+        "share_percent",
+        "proposed_author_share_pct",
+        "proposed_fee_amount",
+        "proposed_publisher_amount",
+        "platform_amount",
+        "publisher_amount",
+        "author_amount",
+    }
+)
+REDACTED = "[gizli]"
+# Sonradan eklenecek para/oran alanları da kaçmasın diye ad kalıbı da kullanılır
+COMMERCIAL_KEY_PATTERN = re.compile(r"amount|fee|pct|percent|commission|share")
+
+
+def _is_commercial(key: str) -> bool:
+    return key in COMMERCIAL_KEYS or bool(COMMERCIAL_KEY_PATTERN.search(key))
+
+
+def _redact_commercial(value):
+    if isinstance(value, dict):
+        return {
+            k: (REDACTED if _is_commercial(k) and v is not None else _redact_commercial(v))
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_commercial(v) for v in value]
+    return value
+
+
+def _licensee_name(req: LicenseRequest) -> str:
+    name = f"{req.licensee_user.first_name} {req.licensee_user.last_name}"
+    return f"{name} ({req.licensee_org.name})" if req.licensee_org else name
 
 
 def _build_license_report_rows(
@@ -198,8 +253,10 @@ def _build_license_report_rows(
     req_status: RequestStatus | None = None,
 ) -> list[LicenseReportRow]:
     stmt = select(LicenseRequest).options(
-        selectinload(LicenseRequest.work).selectinload(Work.author_links),
+        selectinload(LicenseRequest.work).selectinload(Work.author_links).selectinload(WorkAuthor.author),
         selectinload(LicenseRequest.terms),
+        selectinload(LicenseRequest.licensee_user),
+        selectinload(LicenseRequest.licensee_org),
         selectinload(LicenseRequest.license).selectinload(License.usage_reports),
         selectinload(LicenseRequest.payments).selectinload(Payment.revenue_shares),
     )
@@ -245,11 +302,6 @@ def _build_license_report_rows(
                     and rs.recipient_org_id == current_user.organization_id
                 ):
                     my_share += rs.amount
-                elif (
-                    current_user.role == UserRole.ADMIN
-                    and rs.recipient_type == RecipientType.PLATFORM
-                ):
-                    my_share += rs.amount
 
         rows.append(
             LicenseReportRow(
@@ -257,6 +309,11 @@ def _build_license_report_rows(
                 license_number=req.license.license_number if req.license else None,
                 work_isbn=req.work.isbn,
                 work_title=req.work.title,
+                authors=", ".join(
+                    f"{link.author.first_name} {link.author.last_name}" for link in req.work.author_links
+                ),
+                licensee=_licensee_name(req),
+                permission_level=req.terms.permission_level,
                 status=req.status,
                 intended_use=req.intended_use,
                 fee_amount=req.terms.fee_amount,
@@ -280,11 +337,50 @@ def _build_license_report_rows(
 def get_license_report(
     req_status: RequestStatus | None = Query(default=None, alias="status"),
     current_user: User = Depends(
-        require_roles(UserRole.AUTHOR, UserRole.PUBLISHER_STAFF, UserRole.ADMIN)
+        # FR-4.11.4: Lisans Alıcısı ve Sistem Yöneticisi lisans raporu alamaz
+        require_roles(UserRole.AUTHOR, UserRole.PUBLISHER_STAFF)
     ),
     db: Session = Depends(get_db),
 ) -> list[LicenseReportRow]:
     return _build_license_report_rows(db, current_user=current_user, req_status=req_status)
+
+
+CSV_HEADERS = [
+    "Talep No",
+    "Lisans No",
+    "ISBN",
+    "Eser",
+    "Yazar",
+    "Lisans Alıcısı",
+    "İzin Seviyesi",
+    "Kullanım Amacı",
+    "Lisans Bedeli",
+    "Para Birimi",
+    "Durum",
+    "Başlangıç",
+    "Bitiş",
+    "Pay Tutarı",
+    "Platform Komisyonu",
+    "Kullanım Raporu Sayısı",
+    "Oluşturulma Tarihi",
+]
+
+
+# R4 (CSV formül enjeksiyonu): Excel bu karakterlerle başlayan hücreyi formül olarak çalıştırır.
+# Tab ve satır başı da aynı saldırı sınıfındandır (OWASP).
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_safe(value: object) -> object:
+    """Formül gibi başlayan metin hücresinin başına ' ekler; sayılara dokunmaz."""
+    if isinstance(value, str) and value.startswith(_CSV_FORMULA_PREFIXES):
+        return "'" + value
+    return value
+
+
+def _csv_decimal(value: Decimal) -> str:
+    """Excel (Türkçe) için ondalık ayırıcı virgül, binlik ayırıcı yok: 10000.5 → 10000,50."""
+    return f"{value:.2f}".replace(".", ",")
 
 
 @router.get(
@@ -294,56 +390,44 @@ def get_license_report(
 def export_license_report_csv(
     req_status: RequestStatus | None = Query(default=None, alias="status"),
     current_user: User = Depends(
-        require_roles(UserRole.AUTHOR, UserRole.PUBLISHER_STAFF, UserRole.ADMIN)
+        # FR-4.11.4: Lisans Alıcısı ve Sistem Yöneticisi lisans raporu alamaz
+        require_roles(UserRole.AUTHOR, UserRole.PUBLISHER_STAFF)
     ),
     db: Session = Depends(get_db),
 ) -> Response:
     rows = _build_license_report_rows(db, current_user=current_user, req_status=req_status)
 
+    # FR-4.11.2 sütunları, FR-4.11.3 biçimi: UTF-8 BOM, ";" ayırıcı, ondalıkta virgül
     buffer = io.StringIO()
-    writer = csv.writer(buffer)
-    writer.writerow(
-        [
-            "request_id",
-            "license_number",
-            "work_isbn",
-            "work_title",
-            "status",
-            "intended_use",
-            "fee_amount",
-            "currency",
-            "starts_on",
-            "ends_on",
-            "my_revenue_share",
-            "platform_commission",
-            "usage_report_count",
-            "created_at",
-        ]
-    )
+    writer = csv.writer(buffer, delimiter=";", lineterminator="\r\n")
+    writer.writerow(CSV_HEADERS)
     for row in rows:
-        writer.writerow(
-            [
-                row.request_id,
-                row.license_number or "",
-                row.work_isbn,
-                row.work_title,
-                row.status.value,
-                row.intended_use.value,
-                f"{row.fee_amount:.2f}",
-                row.currency,
-                str(row.starts_on) if row.starts_on else "",
-                str(row.ends_on) if row.ends_on else "",
-                f"{row.my_revenue_share:.2f}",
-                f"{row.platform_commission:.2f}",
-                row.usage_report_count,
-                row.created_at.isoformat(),
-            ]
-        )
+        cells = [
+            row.request_id,
+            row.license_number or "",
+            row.work_isbn,
+            row.work_title,
+            row.authors,
+            row.licensee,
+            PERMISSION_LEVEL_TR[row.permission_level] if row.permission_level else "",
+            INTENDED_USE_TR[row.intended_use],
+            _csv_decimal(row.fee_amount),
+            row.currency,
+            REQUEST_STATUS_TR[row.status],
+            format_date_tr(row.starts_on),
+            format_date_tr(row.ends_on),
+            _csv_decimal(row.my_revenue_share),
+            _csv_decimal(row.platform_commission),
+            row.usage_report_count,
+            format_date_tr(row.created_at),
+        ]
+        writer.writerow([_csv_safe(cell) for cell in cells])
 
     # UTF-8 BOM: Türkçe karakterlerin Microsoft Excel'de bozulmadan açılması için
     csv_bytes = ("\ufeff" + buffer.getvalue()).encode("utf-8")
+    filename = f"eserlisans-lisans-raporu-{datetime.now(ISTANBUL).date().isoformat()}.csv"
     return Response(
         content=csv_bytes,
         media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": 'attachment; filename="eserlisans_lisans_raporu.csv"'},
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )

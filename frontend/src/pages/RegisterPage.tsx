@@ -1,8 +1,9 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { apiFetch } from '../api/client';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { useAuth } from '../context/AuthContext';
 import { getHomeRouteByRole } from '../components/ProtectedRoute';
-import type { RegisterPayload } from '../types';
+import type { InvitationInfo, RegisterPayload } from '../types';
 
 type RegisterRole = 'publisher_staff' | 'author' | 'licensee';
 
@@ -33,6 +34,23 @@ export function RegisterPage() {
 
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  // UC-01 A1: davet bağlantısıyla gelindiyse yayınevi ve eser gösterilir, rol Yazar ve e-posta sabitlenir.
+  const [invitation, setInvitation] = useState<InvitationInfo | null>(null);
+  useEffect(() => {
+    if (!initialInvite) return;
+    apiFetch<InvitationInfo>(`/api/auth/invitations/${encodeURIComponent(initialInvite)}`)
+      .then((info) => {
+        setInvitation(info);
+        setRole('author');
+        setEmail(info.email);
+      })
+      .catch((err) => {
+        // A2: geçersiz kod — kullanıcı normal kayıtla devam edebilir.
+        setInvitationToken('');
+        setError(err instanceof Error ? err.message : 'Davet bulunamadı, süresi doldu ya da daha önce kullanıldı.');
+      });
+  }, [initialInvite]);
 
   const { register } = useAuth();
   const navigate = useNavigate();
@@ -160,6 +178,13 @@ export function RegisterPage() {
           niteliğindedir.
         </div>
 
+        {invitation && (
+          <div className="info-box" role="status">
+            <strong>{invitation.publisher_name}</strong> sizi <strong>{invitation.work_title}</strong> eserinin
+            yazarı olarak EserLisans'a davet etti. Kayıttan sonra eser onay listenize düşer.
+          </div>
+        )}
+
         {error && (
           <div className="error-box" role="alert">
             {error}
@@ -172,6 +197,7 @@ export function RegisterPage() {
             <select
               id="reg-role"
               value={role}
+              disabled={invitation !== null}
               onChange={(e) => handleRoleChange(e.target.value as RegisterRole)}
             >
               <option value="author">Yazar</option>
@@ -215,6 +241,7 @@ export function RegisterPage() {
               type="email"
               required
               value={email}
+              readOnly={invitation !== null}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="ornek@kurum.com"
             />
@@ -321,7 +348,7 @@ export function RegisterPage() {
           </label>
 
           <button type="submit" className="btn-primary" disabled={submitting}>
-            {submitting ? 'Kaydediliyor...' : 'Kayıt Ol'}
+            {submitting ? 'Kaydediliyor…' : 'Kayıt Ol'}
           </button>
         </form>
 
