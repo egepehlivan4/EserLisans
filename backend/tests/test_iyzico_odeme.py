@@ -8,11 +8,13 @@ from decimal import Decimal
 import hashlib
 import hmac
 import json
+import logging
 from pathlib import Path
 from urllib.parse import urlsplit
 import uuid
 
 import httpx
+from pydantic import SecretStr
 import pytest
 
 from app.config import Ayarlar
@@ -109,6 +111,91 @@ def test_istemci_ag_hatasinda_iyzico_unavailable():
 def test_anahtarsiz_istemci_kurulmaz():
     with pytest.raises(ValueError):
         iyz.IyzicoClient("", SECRET)
+
+
+# --- Anahtar sızıntısı: hiçbir çıktıda görünmemeli ---------------------------------------------
+
+_LEAK_API = "api-SIZINTI-7f3c9a"
+_LEAK_SECRET = "gizli-SIZINTI-41d8e2b6"
+
+_LEAK_INNER_TESTS = '''
+from app.config import Ayarlar
+from app.services import iyzico_client as iyz
+
+
+def _client():
+    cfg = Ayarlar(_env_file=None, jwt_gizli_anahtar="x" * 32)  # anahtarlar ortamdan, uygulamadaki gibi
+    return cfg, iyz.IyzicoClient(cfg.iyzico_api_anahtari, cfg.iyzico_gizli_anahtar)
+
+
+def test_imza_assert_basarisiz():
+    cfg, client = _client()
+    assert iyz.retrieve_signature_ok(client.secret_key, {"status": "success", "signature": "00"})
+
+
+def test_ayar_ve_istemci_esitlik_basarisiz():
+    cfg, client = _client()
+    assert cfg.iyzico_gizli_anahtar == cfg.iyzico_api_anahtari, (cfg, client)
+
+
+def test_istemci_ozelligi_basarisiz():
+    cfg, client = _client()
+    assert client.secret_key is None, f"{client} {client.secret_key} {cfg!r}"
+'''
+
+
+def test_gizli_anahtar_basarisiz_assert_ciktisinda_gorunmez(tmp_path):
+    """Kök neden: pytest başarısız assert'te çağrı argümanlarının değerini yazar; anahtar düz str iken
+    `assert retrieve_signature_ok(client.secret_key, ...)` gizli anahtarı test çıktısına basmıştı.
+    Anahtar SecretStr taşındığından ayar nesnesi, istemci ve assert ayrıntısı yalnızca ****** gösterir."""
+    import os
+    import subprocess
+    import sys
+
+    (tmp_path / "test_sizinti.py").write_text(_LEAK_INNER_TESTS, encoding="utf-8")
+    backend = Path(__file__).resolve().parents[1]
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("IYZICO_", "ODEME_"))}
+    env.update(PYTHONPATH=str(backend), ODEME_SAGLAYICI="iyzico",
+               IYZICO_API_ANAHTARI=_LEAK_API, IYZICO_GIZLI_ANAHTAR=_LEAK_SECRET)
+    run = subprocess.run(
+        [sys.executable, "-m", "pytest", "-vv", "-p", "no:cacheprovider", "--rootdir", str(tmp_path),
+         str(tmp_path / "test_sizinti.py")],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120,
+    )
+    output = run.stdout + run.stderr
+    ran = "3 failed" in output  # üç assert de gerçekten başarısız oldu ve ayrıntı yazıldı
+    leaked = _LEAK_SECRET in output or _LEAK_API in output
+    assert ran, "iç pytest beklenen 3 başarısızlığı üretmedi"
+    assert not leaked, "anahtar pytest çıktısında göründü"
+
+
+def test_gizli_anahtar_hata_mesaji_ve_gunlukte_gorunmez(caplog):
+    """İstemcinin hata yolları (HTTP 500, JSON değil, sözlük değil, ağ hatası) ve imza doğrulama:
+    ne istisna metni ne günlük anahtarı içerir."""
+
+    def network_error(request):
+        raise httpx.ConnectError("bağlantı yok", request=request)
+
+    handlers = [
+        lambda r: httpx.Response(500, text="hata"),
+        lambda r: httpx.Response(200, text="<html>"),
+        lambda r: httpx.Response(200, text="[1]"),
+        network_error,
+    ]
+    texts = []
+    with caplog.at_level(logging.DEBUG):
+        for handler in handlers:
+            client = iyz.IyzicoClient(SecretStr(_LEAK_API), SecretStr(_LEAK_SECRET),
+                                      transport=httpx.MockTransport(handler))
+            texts += [repr(client), str(client), repr(client.secret_key), str(client.secret_key)]
+            with pytest.raises(iyz.IyzicoUnavailable) as caught:
+                client.retrieve("tok-1", "ODEME-1")
+            texts += [str(caught.value), repr(caught.value), repr(caught.value.__cause__)]
+        bad = iyz.retrieve_signature_ok(SecretStr(_LEAK_SECRET), {"status": "success", "signature": "00"})
+    texts.append(caplog.text)
+    leaked = any(_LEAK_SECRET in t or _LEAK_API in t for t in texts)
+    assert bad is False
+    assert not leaked, "anahtar hata mesajında ya da günlükte göründü"
 
 
 def test_iyzico_secilip_anahtar_yoksa_ayarlar_hata_verir():
@@ -234,8 +321,8 @@ def fake_iyzico(monkeypatch: pytest.MonkeyPatch) -> FakeIyzico:
     fake = FakeIyzico()
     cfg = ayarlar()
     monkeypatch.setattr(cfg, "odeme_saglayici", "iyzico")
-    monkeypatch.setattr(cfg, "iyzico_api_anahtari", API_KEY)
-    monkeypatch.setattr(cfg, "iyzico_gizli_anahtar", SECRET)
+    monkeypatch.setattr(cfg, "iyzico_api_anahtari", SecretStr(API_KEY))
+    monkeypatch.setattr(cfg, "iyzico_gizli_anahtar", SecretStr(SECRET))
     monkeypatch.setattr(cfg, "uygulama_adresi", APP_URL)
     monkeypatch.setattr(
         payments_iyzico, "make_client",
@@ -878,7 +965,7 @@ def test_betik_basarisiz_isaretler_ve_e_posta(client, db_session, fake_iyzico, a
 
     req_id, payment_id, lic_h = _held_payment(client, db_session, fake_iyzico, awaiting, monkeypatch)
     resolve_payment(db_session, payment_id, sonuc="basarisiz", gerekce="Tutar iyzico panelinden iade edildi",
-                    neden=PaymentFailureReason.SUSPECTED_FRAUD)
+                    neden=PaymentFailureReason.SUSPECTED_FRAUD, iade_edildi=True)
     assert _payment_status(db_session, payment_id) == "failed"
     assert _status(client, req_id, lic_h) == "awaiting_payment"
     assert _audit_row(db_session, "payment.manual_resolution").new_value["neden"] == "suspected_fraud"
@@ -917,9 +1004,9 @@ def test_betik_suresi_dolmus_talebi_aktiflestirmez_sonuclanmisi_degistirmez(
         resolve_payment(db_session, payment_id, sonuc="basarili", gerekce="panelde başarılı görünüyor",
                         iyzico_odeme_no="22004455")
     assert _payment_status(db_session, payment_id) == "pending"
-    resolve_payment(db_session, payment_id, sonuc="basarisiz", gerekce="Süresi dolmuştu, iade edildi")
+    resolve_payment(db_session, payment_id, sonuc="basarisiz", gerekce="Süresi dolmuştu, iade edildi", iade_edildi=True)
     with pytest.raises(SonuclandirmaHatasi, match="zaten sonuçlanmış"):
-        resolve_payment(db_session, payment_id, sonuc="basarisiz", gerekce="ikinci kez deneniyor")
+        resolve_payment(db_session, payment_id, sonuc="basarisiz", gerekce="ikinci kez deneniyor", iade_edildi=True)
 
 
 def test_betik_sayfa_hala_odenebilirken_sonuclandirmaz(client, db_session, fake_iyzico, awaiting, monkeypatch):
@@ -949,6 +1036,28 @@ def test_betik_iyzico_basarili_derken_iadesiz_basarisiz_yazmaz(client, db_sessio
                     iade_edildi=True)
     row = _audit_row(db_session, "payment.manual_resolution")
     assert row.new_value["iade_edildi"] is True and row.new_value["iyzico_sorgusu"]["dogrulanmis_basari"] is True
+    assert _status(client, req_id, lic_h) == "awaiting_payment"
+
+
+def test_betik_imzasi_dogrulanamayan_basarida_iadesiz_basarisiz_yazmaz(
+    client, db_session, fake_iyzico, awaiting, monkeypatch
+):
+    """İncelemeye düşmenin tipik nedeni: iyzico SUCCESS diyor ama imza doğrulanamıyor. Para çekilmiş
+    olabileceğinden operatör "basarisiz"ı ancak tutarı iade edip --iade-edildi ile yazabilir."""
+    from scripts.iyzico_odeme_sonuclandir import SonuclandirmaHatasi, resolve_payment
+
+    req_id, payment_id, lic_h = _held_payment(client, db_session, fake_iyzico, awaiting, monkeypatch)
+    with pytest.raises(SonuclandirmaHatasi, match="imzası doğrulanamadı"):
+        resolve_payment(db_session, payment_id, sonuc="basarisiz", gerekce="panelde ödeme görünmüyor")
+    assert _payment_status(db_session, payment_id) == "pending"
+    assert "payment.manual_resolution" not in _audit_actions(db_session)
+
+    resolve_payment(db_session, payment_id, sonuc="basarisiz", gerekce="Tutar panelden iade edildi",
+                    iade_edildi=True)
+    row = _audit_row(db_session, "payment.manual_resolution")
+    assert row.new_value["iyzico_sorgusu"]["basari_gorunuyor"] is True
+    assert row.new_value["iyzico_sorgusu"]["dogrulanmis_basari"] is False
+    assert _payment_status(db_session, payment_id) == "failed"
     assert _status(client, req_id, lic_h) == "awaiting_payment"
 
 
