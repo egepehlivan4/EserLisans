@@ -121,21 +121,29 @@ Kullanıcı kuralı gereği yalnızca Kritik/Yüksek bulgular düzeltildi; aşa�
 
 ### 0.7 iyzico sandbox ödemesi (21.12.2026, dal `iyzico-sandbox`)
 
-| FR / NFR | Durum | Not |
+| FR / NFR / BR | Durum | Not |
 |---|---|---|
 | 4.7.5 | T | iyzico Checkout Form: kart iyzico sayfasına girilir; geri dönüş yalnızca `token` taşır |
-| 4.7.6 | T | Başarı retrieve + imza + tutar + talep no doğrulanınca tek işlemde (`finalize_payment_success`, simülasyonla ortak) |
-| 4.7.10 | T | İmzalı ret (ya da süresi dolmuş, ödenmemiş token): `failed` + neden, durum "Ödeme Bekleniyor"da kalır, yeniden denenebilir. Kesin olmayan sonuç `failed` yazılmaz, beklemede kalır |
-| 4.7.11 | T | Aynı anahtar yeni ödeme açmaz; çift geri dönüş satır kilidi + kısmi benzersiz indeksle tek ödeme (PG testi) |
+| 4.7.6 | T | Başarı retrieve + imza + tutar + talep no doğrulanınca tek işlemde (`finalize_payment_success`, simülasyonla ortak). İmza formülü canlı ödenmiş işlemle doğrulandı |
+| 4.7.10 | T | Ret, sayfa açıkken kesin değildir (iyzico aynı sayfada yeni kartla denemeye izin verir); token süresi dolunca "ödeme yok" kanıtıyla `failed` + neden, durum "Ödeme Bekleniyor"da kalır, yeni deneme açılır |
+| 4.7.11 | T | Aynı anahtar ya da yeniden "öde" aynı sayfayı döndürür; aynı anda tek bekleyen ödeme; çift geri dönüş satır kilidi + kısmi benzersiz indeksle tek ödeme (PG testi) |
+| BR-12 | T | İncelemedeki ödeme 7 gün kuralını durdurmaz; talep "Süresi Doldu" olur, kritik günlük + e-posta |
+| BR-10 | T | Elle sonuçlandırma yönetici uç noktası değil, işletme betiği (`scripts/iyzico_odeme_sonuclandir.py`, gerekçe zorunlu, audit) |
 | NFR-EMN-5 | T | Ödeme penceresinde "Test ortamı: gerçek para çekilmez" |
 | NFR-KVKK-3 | T | iyzico'ya sabit sandbox alıcı bilgisi ve ödeme başına kimlik (`EL-ODEME-<no>`); kullanıcıdan TCKN/adres/telefon alınmaz |
 
-Bilinen sınırlar: iyzico webhook'u yok (herkese açık HTTPS ister; kayıp geri dönüş başlatmada ve günlük
-görevde retrieve ile sonuçlanır); iade uç noktası yok (ödenmiş ama süresi dolmuş talep elle iade edilir);
-retrieve imza formülü canlı sandbox'ta ödenmiş bir işlemle ayrıca doğrulanmalıdır (yanlışsa başarılı
-ödemeler beklemede kalır ve `ELLE İNCELEYİN` günlüğü düşer; kayıt bozulmaz). Reddedilen kartın retrieve
-yanıtının imzalı olup olmadığı da canlıda görülmeli: imzasızsa ret 35 dk sonra kesinleşir. Şekil 12'deki
-`402 Ödeme alınamadı` Tablo 37 ile çelişiyor (uygulama 200 + `failed` döner); şekil güncellenecek.
+Canlı sandbox gözlemleri (21.12.2026, `backend/tests/fixtures/iyzico`, maskeli): ödenmiş işlem imzalı ve
+formülümüzle doğrulanıyor; reddedilen kart (10051) ve hiç ödenmemiş sayfa (5122) yanıtları **imzasız**;
+iyzico reddi kendi sayfasında gösterip geri dönüş göndermiyor; tüm yanıtlar HTTP 200. Sayfa süresi dolduktan sonra (≈37 dk) ödenmiş
+token hâlâ imzalı SUCCESS, reddedilen FAILURE 10051, ödenmemiş 5122 döndürüyor; 5122 ödenmiş işlemde görülmedi.
+
+Bilinen sınırlar ve açık maddeler:
+- Ret ve hata yanıtları imzasız olduğundan "başarısız" kararı imzaya değil, token süresinin dolmasına ve
+  conversationId/basketId/token eşleşmesine dayanır; ret sonucu en geç 35 dk sonra kesinleşir.
+- iyzico webhook'u yok (herkese açık HTTPS ister); kayıp geri dönüş başlatmada ve günlük görevde retrieve ile sonuçlanır.
+- İade uç noktası yok: ödenmiş ama lisans açılamayan ödeme incelemeye alınır, iade iyzico panelinden yapılıp betikle `basarisiz` işaretlenir.
+- "Ödemeniz alınamadı" e-postası Tablo 35'te yok; incelemedeki ödeme için verilen "e-postayla bildirilecek" sözü nedeniyle eklendi.
+- Şekil 12'deki `402 Ödeme alınamadı` Tablo 37 ile çelişiyor (uygulama 200 + `failed` döner); şekil güncellenecek.
 
 ---
 

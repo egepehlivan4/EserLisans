@@ -249,6 +249,7 @@ export interface Payment {
   failure_reason: PaymentFailureReason | null;
   idempotency_key: string;
   completed_at: string | null;
+  review_flagged_at?: string | null; // iyzico: ödeme incelemede
   created_at: string;
   revenue_shares: RevenueShare[];
 }

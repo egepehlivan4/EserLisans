@@ -38,6 +38,8 @@ class Payment(CreatedAtMixin, Base):
     provider_token: Mapped[str | None] = mapped_column(String(64), unique=True)
     # iyzico ödeme sayfası adresi: alıcı sayfayı kapatırsa aynı token'a geri dönebilsin
     provider_page_url: Mapped[str | None] = mapped_column(String(500))
+    # Sonucu otomatik kesinleştirilemedi, elle sonuçlandırılmayı bekliyor (scripts/iyzico_odeme_sonuclandir.py)
+    review_flagged_at: Mapped[datetime | None]
     failure_reason: Mapped[PaymentFailureReason | None] = mapped_column(
         enum_type(PaymentFailureReason, "failure_reason")
     )

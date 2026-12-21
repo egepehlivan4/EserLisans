@@ -8,6 +8,7 @@ import type {
   IntendedUse,
   IyzicoInitializeResponse,
   LicenseRequest,
+  Payment,
   PaymentAttemptResponse,
   PaymentConfig,
   PaymentFailureReason,
@@ -42,6 +43,16 @@ function isIyzicoPaymentPage(url: string): boolean {
   } catch {
     return false;
   }
+}
+
+const IYZICO_REVIEW_MESSAGE =
+  'Ödemeniz iyzico tarafından incelemede; sonuçlandığında e-postayla bildirilecek. Lütfen yeniden ödeme yapmayın.';
+
+// Sonucu henüz kesinleşmemiş iyzico ödemesi (sayfa açık ya da incelemede)
+function pendingIyzicoPayment(req: LicenseRequest): Payment | undefined {
+  return req.payments.find(
+    (p) => p.provider === 'iyzico_sandbox' && p.status === 'pending'
+  );
 }
 
 function generateIdempotencyKey(requestId: number): string {
@@ -164,9 +175,8 @@ export function BuyerPanel() {
       reason: searchParams.get('neden') as PaymentFailureReason | null,
     });
     setActiveTab('requests');
-    loadRequests();
     setSearchParams({}, { replace: true });
-  }, [searchParams, setSearchParams, loadRequests]);
+  }, [searchParams, setSearchParams]);
   useEffect(() => {
     if (!paymentReturn || loadingRequests) return;
     const { result, talep, reason } = paymentReturn;
@@ -174,11 +184,19 @@ export function BuyerPanel() {
     const req = talep ? requests.find((r) => String(r.id) === talep) : undefined;
     if (!req) {
       setFeedback('');
-      setError("Ödeme sonucu doğrulanamadı. Talebinizin durumunu Taleplerim'den kontrol edin.");
+      // Talepler yüklenemediyse o hata korunur
+      setError(
+        (prev) =>
+          prev || "Ödeme sonucu doğrulanamadı. Talebinizin durumunu Taleplerim'den kontrol edin."
+      );
       return;
     }
     const ref = ` (Talep #${req.id})`;
-    if (req.status === 'active') {
+    const pending = pendingIyzicoPayment(req);
+    if (req.status === 'awaiting_payment' && pending?.review_flagged_at) {
+      setError('');
+      setFeedback(`${IYZICO_REVIEW_MESSAGE}${ref}`);
+    } else if (req.status === 'active') {
       setError('');
       setFeedback(`Ödeme onaylandı${ref}. Lisansınız aktifleşti; lisans numaranız Taleplerim'de.`);
     } else if (req.status === 'awaiting_payment' && result === 'basarisiz') {
@@ -188,7 +206,7 @@ export function BuyerPanel() {
     } else if (req.status === 'awaiting_payment') {
       setError('');
       setFeedback(
-        `Ödemenizin sonucu henüz doğrulanamadı${ref}. Birkaç dakika sonra yeniden "Lisans bedelini öde" deyin; ödeme iki kez alınmaz.`
+        `Ödemeniz tamamlanmadı${ref}. "Lisans bedelini öde" ile aynı iyzico sayfasına dönüp (gerekirse başka bir kartla) tamamlayabilirsiniz; ödeme iki kez alınmaz.`
       );
     } else {
       setError('');
@@ -211,6 +229,19 @@ export function BuyerPanel() {
 
   useEffect(() => {
     loadRequests();
+  }, [loadRequests]);
+
+  // iyzico sayfasından tarayıcının geri tuşuyla dönüş: sayfa önbellekten (bfcache) gelirse
+  // "İşleniyor..." penceresi açık kalmasın, talepler yenilensin
+  useEffect(() => {
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (!e.persisted) return;
+      setPaying(false);
+      setPayModalReq(null);
+      loadRequests();
+    };
+    window.addEventListener('pageshow', onPageShow);
+    return () => window.removeEventListener('pageshow', onPageShow);
   }, [loadRequests]);
 
   const activeLicenseRequests = requests.filter(
@@ -653,7 +684,16 @@ export function BuyerPanel() {
                               Sözleşmeyi Onayla
                             </button>
                           )}
-                          {req.status === 'awaiting_payment' && (
+                          {req.status === 'awaiting_payment' &&
+                            pendingIyzicoPayment(req) && (
+                              <div className="muted-text" style={{ marginBottom: 6 }}>
+                                {pendingIyzicoPayment(req)?.review_flagged_at
+                                  ? IYZICO_REVIEW_MESSAGE
+                                  : 'Ödeme tamamlanmadı. Kart reddedildiyse aşağıdan aynı iyzico sayfasına dönüp başka bir kartla deneyebilirsiniz.'}
+                              </div>
+                            )}
+                          {req.status === 'awaiting_payment' &&
+                            !pendingIyzicoPayment(req)?.review_flagged_at && (
                             <button
                               type="button"
                               className="btn-success"

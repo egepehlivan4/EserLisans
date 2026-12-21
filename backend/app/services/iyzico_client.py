@@ -162,6 +162,8 @@ class IyzicoClient:
         try:
             with httpx.Client(base_url=IYZICO_SANDBOX_URL, timeout=TIMEOUT_SECONDS, transport=self._transport) as c:
                 resp = c.post(path, content=body.encode("utf-8"), headers=headers)
+            # iyzico iş hatalarını da 200 ile döner (canlı gözlem 21.12.2026); 2xx dışı = ulaşılamadı
+            resp.raise_for_status()
             # Fiyatlar Decimal okunur: float yuvarlaması imzayı bozmasın
             data = json.loads(resp.text, parse_float=Decimal)
             if not isinstance(data, dict):
