@@ -198,6 +198,45 @@ def test_gizli_anahtar_hata_mesaji_ve_gunlukte_gorunmez(caplog):
     assert not leaked, "anahtar hata mesajında ya da günlükte göründü"
 
 
+def test_http_kutuphane_gunlukleri_uygulama_acilisinda_warning_seviyesinde(caplog):
+    """Codex r5: Authorization başlığı (base64 API anahtarı) HTTP ayıklama günlüğüne düşmesin. Uygulama
+    açılışı httpx/httpcore günlüklerini WARNING'e sabitler; kök günlük DEBUG olsa da gerçek bir
+    taşıyıcıyla yapılan istekte bu kütüphanelerden hiçbir kayıt çıkmaz."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    import app.main  # noqa: F401  (açılış ayarı)
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"status": "failure", "errorCode": "1000"}')
+
+        def log_message(self, *args):
+            pass
+
+    assert logging.getLogger("httpx").level == logging.WARNING
+    assert logging.getLogger("httpcore").level == logging.WARNING
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        client = iyz.IyzicoClient(SecretStr(_LEAK_API), SecretStr(_LEAK_SECRET), transport=httpx.HTTPTransport())
+        with caplog.at_level(logging.DEBUG):
+            import unittest.mock as mock
+
+            with mock.patch.object(iyz, "IYZICO_SANDBOX_URL", f"http://127.0.0.1:{server.server_port}"):
+                assert client.retrieve("tok-1", "ODEME-1")["errorCode"] == "1000"
+    finally:
+        server.shutdown()
+    http_records = [r for r in caplog.records if r.name.startswith(("httpx", "httpcore"))]
+    leaked = _LEAK_API in caplog.text or "IYZWSv2" in caplog.text
+    assert http_records == []
+    assert not leaked, "yetki başlığı günlüğe düştü"
+
+
 def test_iyzico_secilip_anahtar_yoksa_ayarlar_hata_verir():
     with pytest.raises(ValueError):
         Ayarlar(_env_file=None, jwt_gizli_anahtar="x" * 32, odeme_saglayici="iyzico")
@@ -1101,8 +1140,8 @@ def test_kayitli_yanitlar_maskeli_ve_kart_verisi_icermez():
 )
 def test_kayitli_odenmis_yanitlar_basari_ve_odeme_yok_kaniti_degil(name):
     """Ödenmiş token süre dolduktan sonra da, önce ret sonra başarı olan sayfada da SON denemeyi (imzalı
-    SUCCESS) döndürür. İmzanın kendisi yalnızca canlı testte gizli anahtarla doğrulanır
-    (test_canli_kayitli_odenmis_yanit_imzasi_gizli_anahtarla_dogrulanir); burada kayıt anındaki sonuç okunur."""
+    SUCCESS) döndürür. İmzalar kayıt anında o zamanki gizli anahtarla doğrulandı (kayıttaki "imza_dogru");
+    anahtar sonradan yenilendiği için burada yeniden doğrulanmaz, kayıt anındaki sonuç okunur."""
     from types import SimpleNamespace
 
     from app.routers.payments_iyzico import _no_payment_evidence
@@ -1130,18 +1169,6 @@ def test_kayitli_ret_ve_hata_yanitlari_imzasiz_ve_odeme_yok_kaniti(name):
     assert _no_payment_evidence(resp, payment, SimpleNamespace(id=rec["talep_id"]))
     assert not _no_payment_evidence(resp, SimpleNamespace(id=999, provider_token=resp.get("token"), callback_received_at=None),
                                     SimpleNamespace(id=rec["talep_id"]))
-
-
-@pytest.mark.iyzico
-@pytest.mark.parametrize(
-    "name", ["retrieve_odendi", "retrieve_odendi_suresi_doldu", "retrieve_reddedildi_sonra_odendi"]
-)
-def test_canli_kayitli_odenmis_yanit_imzasi_gizli_anahtarla_dogrulanir(live_client: iyz.IyzicoClient, name):
-    resp = dict(_fixture(name)["yanit"])
-    # Kayıtta fiyatlar metin; istemci gibi Decimal okunur (imza sondaki sıfırlar atılarak hesaplanır)
-    resp["price"], resp["paidPrice"] = Decimal(resp["price"]), Decimal(resp["paidPrice"])
-    ok = iyz.retrieve_signature_ok(live_client.secret_key, resp)  # anahtar hata çıktısına düşmesin
-    assert ok, "kayıtlı ödenmiş yanıtın imzası doğrulanamadı"
 
 
 @postgres_only
