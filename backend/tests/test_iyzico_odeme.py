@@ -482,6 +482,69 @@ def test_odeme_ayarlari_ucu(client, fake_iyzico, awaiting, monkeypatch):
     assert client.get("/api/payments/config").status_code == 401
 
 
+def test_gunluk_gorev_kayip_geri_donusu_zaman_asimindan_once_sonuclandirir(
+    client, db_session, fake_iyzico, awaiting
+):
+    """Ödendi ama tarayıcı geri dönmedi: 8. gün çalışan görev talebi "Süresi Doldu" yapmaz, Aktif yapar."""
+    from datetime import timedelta
+
+    from app.models.licensing import LicenseRequest
+    from app.routers.licensing import process_license_expirations
+
+    req_id, lic_h = awaiting
+    _init(client, req_id, lic_h)
+    accepted = db_session.get(LicenseRequest, req_id).contract_accepted_at
+    result = process_license_expirations(db_session, now=accepted + timedelta(days=8))
+    assert (result.iyzico_settled_count, result.payment_timeout_count) == (1, 0)
+    assert _status(client, req_id, lic_h) == "active"
+    assert _counts(db_session) == (1, 3, 1)
+
+
+def test_gunluk_gorev_odenmemis_bekleyeni_suresi_gecince_kapatir(client, db_session, fake_iyzico, awaiting):
+    from datetime import datetime, timedelta, timezone
+
+    from app.models.payments import Payment
+    from app.routers.licensing import process_license_expirations
+
+    req_id, lic_h = awaiting
+    payment_id = _init(client, req_id, lic_h).json()["payment"]["id"]
+    fake_iyzico.retrieve_mode = "unpaid"
+    now = datetime.now(timezone.utc)
+
+    fresh = process_license_expirations(db_session, now=now + timedelta(minutes=5))
+    db_session.expire_all()
+    assert fresh.iyzico_settled_count == 0 and db_session.get(Payment, payment_id).status.value == "pending"
+
+    stale = process_license_expirations(db_session, now=now + timedelta(minutes=40))
+    db_session.expire_all()
+    assert stale.iyzico_settled_count == 1
+    payment = db_session.get(Payment, payment_id)
+    assert payment.status.value == "failed" and payment.failure_reason.value == "provider_error"
+    assert _status(client, req_id, lic_h) == "awaiting_payment"
+
+
+def test_gunluk_gorev_iyzico_ulasilamazsa_bekleyeni_degistirmez(client, db_session, fake_iyzico, awaiting):
+    from datetime import datetime, timedelta, timezone
+
+    from app.models.payments import Payment
+    from app.routers.licensing import process_license_expirations
+
+    req_id, lic_h = awaiting
+    payment_id = _init(client, req_id, lic_h).json()["payment"]["id"]
+    fake_iyzico.retrieve_mode = "down"
+    result = process_license_expirations(db_session, now=datetime.now(timezone.utc) + timedelta(hours=2))
+    db_session.expire_all()
+    assert result.iyzico_settled_count == 0 and db_session.get(Payment, payment_id).status.value == "pending"
+
+
+def test_gunluk_gorev_simulasyon_modunda_iyzicoya_gitmez(client, db_session, awaiting, monkeypatch):
+    from app.routers import payments_iyzico
+    from app.routers.licensing import process_license_expirations
+
+    monkeypatch.setattr(payments_iyzico, "make_client", lambda: pytest.fail("iyzico istemcisi kurulmamalı"))
+    assert process_license_expirations(db_session).iyzico_settled_count == 0
+
+
 @postgres_only
 def test_pg_eszamanli_iki_geri_donus_tek_basarili_odeme(client, db_session, fake_iyzico, awaiting):
     """İki geri dönüş aynı anda gelir (ayrı oturumlar): satır kilidi sayesinde yalnızca bir ödeme,
