@@ -6,6 +6,7 @@
 # backend   FastAPI (yalnızca iç ağda; Nginx üzerinden erişilir)
 # scheduler günlük görev, her gün 03:30 Europe/Istanbul (FR-4.8.3, TBD-5)
 # web       Nginx: ön yüz + /api ters vekil + HTTPS (80 -> 443)
+# backup    veritabanı tam yedeği, her gece 03:00 Europe/Istanbul, 7 gün saklanır (NFR-EMN-1) -> ./yedekler
 
 x-backend-env: &backend-env
   DATABASE_URL: postgresql+psycopg://eserlisans_app:${APP_DB_PASSWORD:?APP_DB_PASSWORD .env içinde olmalı}@db:5432/eserlisans
@@ -89,6 +90,22 @@ services:
       - eserlisans_certs:/etc/nginx/certs
     depends_on:
       backend:
+        condition: service_healthy
+
+  backup:
+    image: postgres:18   # db ile aynı sürüm: pg_dump/pg_restore uyumlu
+    restart: unless-stopped
+    entrypoint: ["sh", "/yedekle.sh", "--dongu"]
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD .env içinde olmalı}
+      TZ: Europe/Istanbul
+      YEDEK_SAATI: ${YEDEK_SAATI:-03:00}
+      YEDEK_SAKLAMA_GUN: ${YEDEK_SAKLAMA_GUN:-7}
+    volumes:
+      - ./scripts/yedekle.sh:/yedekle.sh:ro
+      - ./yedekler:/yedekler   # depoya girmez (.gitignore); sunucu dışı kopya elle alınır (README)
+    depends_on:
+      db:
         condition: service_healthy
 
 volumes:

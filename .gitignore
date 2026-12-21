@@ -13,3 +13,8 @@ dist/
 frontend/dist/
 .env.prod
 .env
+
+# Veritabanı yedekleri (kişisel veri içerir; depoya girmez)
+yedekler/
+# Ölçüm hesabı (parola içerir)
+scripts/olcum/hesap.json
