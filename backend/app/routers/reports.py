@@ -196,11 +196,13 @@ def list_audit_logs(
     stmt = stmt.order_by(AuditLog.occurred_at.desc(), AuditLog.id.desc()).offset(offset).limit(limit)
     rows = [AuditLogResponse.model_validate(row) for row in db.scalars(stmt).all()]
     if current_user.role == UserRole.ADMIN:
-        # FR-4.10.5, BR-10: ticari gizlilik — bedel ve pay alanları yöneticiye gösterilmez.
+        # FR-4.10.5, BR-10: ticari gizlilik — bedel ve pay alanları ile kullanıcıların yazdığı serbest
+        # metinler (ret gerekçesi, revizyon açıklaması, kullanım beyanı...) yöneticiye gösterilmez.
         # Yanıt nesneleri kopyadır; audit_log satırları değişmez (FR-4.10.4).
         for item in rows:
-            item.old_value = _redact_commercial(item.old_value)
-            item.new_value = _redact_commercial(item.new_value)
+            keep = ADMIN_AUTHORED_TEXT.get(item.action, frozenset())
+            item.old_value = _redact_for_admin(item.old_value, keep)
+            item.new_value = _redact_for_admin(item.new_value, keep)
     return rows
 
 
@@ -230,14 +232,32 @@ def _is_commercial(key: str) -> bool:
     return key in COMMERCIAL_KEYS or bool(COMMERCIAL_KEY_PATTERN.search(key))
 
 
-def _redact_commercial(value):
+# Kullanıcıların yazdığı serbest metin alanları; ad kalıbı sonradan eklenecek benzerlerini de yakalar
+FREE_TEXT_KEY_PATTERN = re.compile(r"comment|reason|description|note|gerekce|aciklama|message|purpose|model_name")
+# Yöneticinin kendi yazdığı metin görünür kalır: askıya alma / yeniden etkinleştirme gerekçesi
+ADMIN_AUTHORED_TEXT: dict[str, frozenset[str]] = {
+    "user.suspended": frozenset({"reason"}),
+    "user.reactivated": frozenset({"reason"}),
+}
+
+
+def _is_free_text(key: str) -> bool:
+    return bool(FREE_TEXT_KEY_PATTERN.search(key))
+
+
+def _redact_for_admin(value, keep: frozenset[str] = frozenset()):
+    """Bedel/pay alanlarını ve serbest metinleri [gizli] yapar; `keep` yalnızca en üst düzeyde geçerlidir."""
     if isinstance(value, dict):
         return {
-            k: (REDACTED if _is_commercial(k) and v is not None else _redact_commercial(v))
+            k: (
+                REDACTED
+                if v is not None and k not in keep and (_is_commercial(k) or _is_free_text(k))
+                else _redact_for_admin(v)
+            )
             for k, v in value.items()
         }
     if isinstance(value, list):
-        return [_redact_commercial(v) for v in value]
+        return [_redact_for_admin(v) for v in value]
     return value
 
 
