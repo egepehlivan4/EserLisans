@@ -684,16 +684,20 @@ def test_dis_servis_kunyesindeki_kontrol_karakterleri_temizlenir(monkeypatch: py
             return self._data
 
     google = {"items": [{"volumeInfo": {"title": "Kitap\r\nAdı", "authors": ["Ayşe\nBilgin", "Can\tŞahin"],
-                                        "publisher": "Gazi\u2029Yayınevi"}}]}
+                                        "publisher": "Gazi\u2029Yayınevi",
+                                        "categories": ["Bilgisayar\r\nBilimi"]}}]}
     monkeypatch.setattr(isbn_service.httpx, "get", lambda url, timeout: _Resp(google))
     g = isbn_service._fetch_google_books("9780131103627")
     assert (g["title"], g["authors_text"], g["publisher_name"]) == ("Kitap Adı", "Ayşe Bilgin, Can Şahin", "Gazi Yayınevi")
+    assert g["category"] == "Bilgisayar Bilimi"
 
     olib = {"ISBN:9780131103627": {"title": "Kitap\x0bAdı", "authors": [{"name": "Ayşe\r\nBilgin"}],
-                                   "publishers": [{"name": "Gazi\x85Yayınevi"}]}}
+                                   "publishers": [{"name": "Gazi\x85Yayınevi"}],
+                                   "subjects": [{"name": "Yapay\nZekâ"}]}}
     monkeypatch.setattr(isbn_service.httpx, "get", lambda url, timeout: _Resp(olib))
     o = isbn_service._fetch_open_library("9780131103627")
     assert (o["title"], o["authors_text"], o["publisher_name"]) == ("Kitap Adı", "Ayşe Bilgin", "Gazi Yayınevi")
+    assert o["category"] == "Yapay Zekâ"
 
 
 def test_ileti_kurulamazsa_hata_loga_yazilir_digerleri_gider(outbox: Outbox, caplog: pytest.LogCaptureFixture):
@@ -725,6 +729,7 @@ def test_smtp_ayarsizsa_gonderilmez_icerikle_loga_yazilir(
     assert "simulasyon@test.com" in logged
     assert "EserLisans hesabınız oluşturuldu" in logged
     assert "Lisans Alıcısı" in logged and f"{APP_URL}/login" in logged  # gövde de günlükte
+    assert "\n" not in logged  # %r: gövdedeki satır sonları günlük satırını bölmez
 
 
 def test_uygulama_logging_info_duzeyinde():

@@ -14,7 +14,8 @@ def send_transactional_email(to_email: str, subject: str, body: str) -> None:
     cfg = ayarlar()
     subject = kontrol_karakterlerini_temizle(subject)  # başlıkta CR/LF olamaz
     if not cfg.smtp_sunucu:
-        logger.info("[E-POSTA SIMULASYON] Kime=%s | Konu=%s | Icerik=%s", to_email, subject, body)
+        # %r: gövdedeki satır sonları (ör. yazar açıklaması) günlükte sahte satır üretemez
+        logger.info("[E-POSTA SIMULASYON] Kime=%r | Konu=%r | Icerik=%r", to_email, subject, body)
         return
 
     try:
