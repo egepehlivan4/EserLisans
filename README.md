@@ -242,8 +242,8 @@ Son kullanma tarihi ileri herhangi bir tarih; 3D Secure şifresi `283126`.
 
 | Test | Komut | Son sonuç (21.12.2026) |
 |---|---|---|
-| Arka uç, SQLite (varsayılan) | `cd backend && python -m pytest -q --cov=app` | 631 geçti, 7 atlandı (PostgreSQL'e özgü); kapsam %95 |
-| Arka uç, PostgreSQL | aşağıda | 638 geçti |
+| Arka uç, SQLite (varsayılan) | `cd backend && python -m pytest -q --cov=app` | 633 geçti, 7 atlandı (PostgreSQL'e özgü); kapsam %95 |
+| Arka uç, PostgreSQL | aşağıda | 640 geçti |
 | iyzico sandbox, canlı | `cd backend && python -m pytest -m iyzico` | 2 geçti (başlatma + imza, ödenmemiş token sorgusu) |
 | Uçtan uca duman testi | aşağıda | 103/103 kontrol geçti |
 | Ön yüz tip kontrolü ve derleme | `cd frontend && npm run build` | Başarılı |

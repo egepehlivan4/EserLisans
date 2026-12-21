@@ -1055,6 +1055,31 @@ def test_betik_basarisiz_isaretler_ve_e_posta(client, db_session, fake_iyzico, a
     assert any(s.startswith("Ödemeniz alınamadı") for _, s in fake_iyzico.emails)
 
 
+@pytest.mark.parametrize("final_status", ["ACTIVE", "EXPIRED"])  # ödeme bekleyen talep yalnızca bunlara geçer
+def test_betik_basarisiz_talep_aktif_ya_da_sonuclanmissa_e_posta_gitmez(
+    client, db_session, fake_iyzico, awaiting, monkeypatch, final_status
+):
+    """Canlı vaka (ödeme 3): talep başka bir ödemeyle Aktif olmuştu; incelemedeki eski ödeme elle başarısız
+    kapatılınca alıcıya "Ödemeniz alınamadı … yeni talep açabilirsiniz" gitti. Talep ödeme beklemiyorsa
+    e-posta gitmez; ödeme başarısız yazılır ve denetim kayıtları (payment.failed, manual_resolution) kalır."""
+    from app.models.enums import PaymentFailureReason, RequestStatus
+    from app.models.licensing import LicenseRequest
+    from scripts.iyzico_odeme_sonuclandir import resolve_payment
+
+    req_id, payment_id, lic_h = _held_payment(client, db_session, fake_iyzico, awaiting, monkeypatch)
+    req = db_session.get(LicenseRequest, req_id)
+    req.status = RequestStatus[final_status]
+    db_session.commit()
+    fake_iyzico.emails.clear()
+    resolve_payment(db_session, payment_id, sonuc="basarisiz", gerekce="Sandbox testi: sayfa ödenmeden kapatıldı",
+                    neden=PaymentFailureReason.PROVIDER_ERROR, iade_edildi=True)
+    assert _payment_status(db_session, payment_id) == "failed"
+    assert _audit_row(db_session, "payment.failed").entity_id == str(payment_id)
+    assert _audit_row(db_session, "payment.manual_resolution").new_value["sonuc"] == "basarisiz"
+    subjects = [s for _, s in fake_iyzico.emails]
+    assert not any(s.startswith("Ödemeniz alınamadı") for s in subjects), subjects
+
+
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     [
