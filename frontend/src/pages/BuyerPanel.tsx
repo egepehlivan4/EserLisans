@@ -34,7 +34,11 @@ type BuyerTab = 'catalog' | 'requests' | 'usage' | 'audit';
 function isIyzicoPaymentPage(url: string): boolean {
   try {
     const u = new URL(url);
-    return u.protocol === 'https:' && u.hostname.endsWith('.iyzipay.com');
+    return (
+      u.protocol === 'https:' &&
+      u.port === '' &&
+      u.hostname.endsWith('.iyzipay.com')
+    );
   } catch {
     return false;
   }
@@ -144,29 +148,53 @@ export function BuyerPanel() {
       .catch(() => setPaymentProvider('simulasyon'));
   }, []);
 
-  // iyzico ödeme sayfasından dönüş: /buyer?odeme=basarili|basarisiz|beklemede&talep=<no>&neden=<neden>
+  // iyzico ödeme sayfasından dönüş: /buyer?odeme=basarili|basarisiz|beklemede&talep=<no>&neden=<neden>.
+  // URL yalnızca hangi talebe bakılacağını söyler; mesaj talebin sunucudaki gerçek durumundan kurulur.
+  const [paymentReturn, setPaymentReturn] = useState<{
+    result: string;
+    talep: string | null;
+    reason: PaymentFailureReason | null;
+  } | null>(null);
   useEffect(() => {
     const result = searchParams.get('odeme');
     if (!result) return;
-    const talep = searchParams.get('talep');
-    const reason = searchParams.get('neden') as PaymentFailureReason | null;
-    const ref = talep ? ` (Talep #${talep})` : '';
+    setPaymentReturn({
+      result,
+      talep: searchParams.get('talep'),
+      reason: searchParams.get('neden') as PaymentFailureReason | null,
+    });
     setActiveTab('requests');
-    if (result === 'basarili') {
-      setError('');
-      setFeedback(`Ödeme onaylandı${ref}. Lisansınız aktifleşti; lisans numaranız Taleplerim'de.`);
-    } else if (result === 'beklemede') {
-      setFeedback(
-        `Ödemenizin sonucu henüz doğrulanamadı${ref}. Birkaç dakika sonra talep durumunu yeniden kontrol edin; ödeme iki kez alınmaz.`
-      );
-    } else {
-      const detail = reason && PAYMENT_FAILURE_LABELS[reason] ? ` ${PAYMENT_FAILURE_LABELS[reason]}` : '';
-      setFeedback('');
-      setError(`Ödeme alınamadı${ref}.${detail} Talebiniz "Ödeme Bekleniyor" durumunda; yeniden deneyebilirsiniz.`);
-    }
     loadRequests();
     setSearchParams({}, { replace: true });
   }, [searchParams, setSearchParams, loadRequests]);
+  useEffect(() => {
+    if (!paymentReturn || loadingRequests) return;
+    const { result, talep, reason } = paymentReturn;
+    setPaymentReturn(null);
+    const req = talep ? requests.find((r) => String(r.id) === talep) : undefined;
+    if (!req) {
+      setFeedback('');
+      setError("Ödeme sonucu doğrulanamadı. Talebinizin durumunu Taleplerim'den kontrol edin.");
+      return;
+    }
+    const ref = ` (Talep #${req.id})`;
+    if (req.status === 'active') {
+      setError('');
+      setFeedback(`Ödeme onaylandı${ref}. Lisansınız aktifleşti; lisans numaranız Taleplerim'de.`);
+    } else if (req.status === 'awaiting_payment' && result === 'basarisiz') {
+      const detail = reason && PAYMENT_FAILURE_LABELS[reason] ? ` ${PAYMENT_FAILURE_LABELS[reason]}` : '';
+      setFeedback('');
+      setError(`Ödeme alınamadı${ref}.${detail} Talebiniz "Ödeme Bekleniyor" durumunda; yeniden deneyebilirsiniz.`);
+    } else if (req.status === 'awaiting_payment') {
+      setError('');
+      setFeedback(
+        `Ödemenizin sonucu henüz doğrulanamadı${ref}. Birkaç dakika sonra yeniden "Lisans bedelini öde" deyin; ödeme iki kez alınmaz.`
+      );
+    } else {
+      setError('');
+      setFeedback(`Talep #${req.id} durumu: ${REQUEST_STATUS_META[req.status].label}.`);
+    }
+  }, [paymentReturn, loadingRequests, requests]);
   useEffect(() => {
     const target = searchParams.get('sozlesme');
     if (!target || loadingRequests) return;

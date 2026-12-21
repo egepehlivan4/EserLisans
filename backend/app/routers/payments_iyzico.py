@@ -43,7 +43,7 @@ logger = logging.getLogger("eserlisans.iyzico")
 router = APIRouter(tags=["Ödeme (iyzico sandbox)"])
 
 # iyzico ödeme sayfası token'ı 1800 (sn) geçerli (örnek yanıt; birim belgede yok). Bu süreden sonra
-# ödenmemiş "bekleyen" kayıt kapatılabilir; pay bırakmak için 35 dk.
+# token ödenemez; ödenmemiş "bekleyen" kayıt kapatılabilir. Pay bırakmak için 35 dk.
 PENDING_STALE_AFTER = timedelta(minutes=35)
 
 # iyzico hata kodu → FR-4.7.10 nedeni (docs.iyzico.com test kartları ve hata kodları)
@@ -54,8 +54,8 @@ _ERROR_REASONS: dict[str, PaymentFailureReason] = {
 }
 
 PENDING_EXISTS_MESSAGE = (
-    "Bu talep için başlatılmış bir ödeme var. iyzico sayfasındaki ödemeyi tamamlayın ya da "
-    "35 dakika sonra yeniden deneyin."
+    "Bu talep için başlatılmış bir ödemenin sonucu doğrulanamadı. Birkaç dakika sonra yeniden deneyin; "
+    "ödeme iki kez alınmaz."
 )
 
 
@@ -76,6 +76,15 @@ def _conversation_id(payment: Payment) -> str:
 
 def _basket_id(license_req: LicenseRequest) -> str:
     return f"TALEP-{license_req.id}"
+
+
+def _is_iyzico_page(url: str) -> bool:
+    """Yalnızca https, varsayılan port, *.iyzipay.com (açık yönlendirme yok; ön yüz de denetler)."""
+    try:
+        parts = urlsplit(url)
+        return parts.scheme == "https" and parts.port is None and (parts.hostname or "").endswith(".iyzipay.com")
+    except ValueError:
+        return False
 
 
 def _aware(dt: datetime) -> datetime:
@@ -128,27 +137,59 @@ def _fail(
     return SettleOutcome("basarisiz", reason)
 
 
+def _failure_verified(resp: dict, payment: Payment, secret: str) -> bool:
+    """İmzalı ret sonucu (status=success, paymentStatus=FAILURE) bu ödemeye mi ait?"""
+    return (
+        resp.get("status") == "success"
+        and resp.get("paymentStatus") == "FAILURE"
+        and iyz.retrieve_signature_ok(secret, resp)
+        and resp.get("conversationId") == _conversation_id(payment)
+        and resp.get("token") == payment.provider_token
+    )
+
+
+def _hold(
+    db: Session, license_req: LicenseRequest, payment: Payment, ip: str | None, problems: list[str], message: str
+) -> SettleOutcome:
+    """Para çekilmiş olabilir ama lisans açılamıyor: kayıt BEKLEMEDE kalır (FAILED geri alınamaz ve
+    ikinci ödemeye yol açar), denetim kaydı ve kritik günlük elle inceleme ister."""
+    logger.critical("%s (ödeme %s, talep %s): %s", message, payment.id, license_req.id, ", ".join(problems))
+    record_audit(
+        db,
+        actor_user_id=license_req.licensee_user_id,
+        action="payment.verification_failed",
+        entity_type="payment",
+        entity_id=payment.id,
+        new_value={"request_id": license_req.id, "problems": problems},
+        ip_address=ip,
+    )
+    db.commit()
+    return SettleOutcome("beklemede")
+
+
 def settle_pending_payment(
     db: Session,
     license_req: LicenseRequest,
     payment: Payment,
     client: iyz.IyzicoClient,
     *,
-    final: bool,
     ip: str | None,
+    now: datetime | None = None,
 ) -> SettleOutcome:
     """Bekleyen iyzico ödemesini retrieve ile sonuçlandırır. Çağıran talep satırını kilitlemiş olmalı.
 
-    final=True: geri dönüş geldi (kullanıcı formu gönderdi) ya da token süresi doldu; ödenmemişse
-    "başarısız" yazılır. final=False: kullanıcı hâlâ iyzico sayfasında olabilir; ödenmemiş kayıt
-    beklemede kalır. iyzico'ya ulaşılamazsa hiçbir şey yazılmaz (sonra yeniden denenir)."""
+    "Başarısız" (geri alınamaz) yalnızca iki durumda yazılır: iyzico bu ödemeye ait imzalı bir ret
+    döndürdü, ya da token süresi doldu (sayfa artık ödenemez) ve ödeme alınmamış. Ödenmemiş ama hâlâ
+    ödenebilir token, 3DS sürmekte, fraudStatus incelemede, doğrulanamayan yanıt ya da iyzico'ya
+    ulaşılamaması: kayıt BEKLEMEDE kalır; başlatmada ve günlük görevde yeniden sorulur."""
     if payment.status == PaymentStatus.SUCCEEDED:
         return SettleOutcome("basarili")
     if payment.status == PaymentStatus.FAILED:
         return SettleOutcome("basarisiz", payment.failure_reason)
+    stale = is_stale(payment, now)
     if not payment.provider_token:
         # initialize yanıtı hiç kaydedilemedi: ödeme sayfası açılmadı
-        return _fail(db, payment, PaymentFailureReason.PROVIDER_ERROR, ip) if final else SettleOutcome("beklemede")
+        return _fail(db, payment, PaymentFailureReason.PROVIDER_ERROR, ip) if stale else SettleOutcome("beklemede")
 
     try:
         resp = client.retrieve(payment.provider_token, _conversation_id(payment))
@@ -158,29 +199,20 @@ def settle_pending_payment(
     if resp.get("status") == "success" and resp.get("paymentStatus") == "SUCCESS":
         problems = _verification_problems(resp, payment, license_req, client.secret_key)
         if problems:
-            logger.error("iyzico sonucu doğrulanamadı (ödeme %s): %s", payment.id, ", ".join(problems))
-            record_audit(
-                db,
-                actor_user_id=license_req.licensee_user_id,
-                action="payment.verification_failed",
-                entity_type="payment",
-                entity_id=payment.id,
-                new_value={"request_id": license_req.id, "problems": problems},
-                ip_address=ip,
-            )
-            return _fail(db, payment, PaymentFailureReason.PROVIDER_ERROR, ip, resp)
-        if resp.get("fraudStatus") != 1:
-            logger.warning("iyzico fraudStatus=%s (ödeme %s)", resp.get("fraudStatus"), payment.id)
+            return _hold(db, license_req, payment, ip, problems, "iyzico başarı yanıtı doğrulanamadı; ELLE İNCELEYİN")
+        fraud = resp.get("fraudStatus")
+        if fraud == -1:
             return _fail(db, payment, PaymentFailureReason.SUSPECTED_FRAUD, ip, resp)
+        if fraud != 1:  # 0: iyzico incelemede; sonuç sonra sorulur
+            logger.warning("iyzico fraudStatus=%s (ödeme %s): beklemede", fraud, payment.id)
+            return SettleOutcome("beklemede")
         try:
             breakdown = payable_breakdown(license_req)
-        except HTTPException:
-            # Para çekildi ama talep artık ödeme beklemiyor (ör. süresi doldu): lisans açılamaz
-            logger.critical(
-                "iyzico ödemesi alındı ama talep %s ödeme beklemiyor; MANUEL İADE GEREKİR (paymentId=%s)",
-                license_req.id, resp.get("paymentId"),
+        except HTTPException as exc:
+            return _hold(
+                db, license_req, payment, ip, [str(exc.detail), f"paymentId={resp.get('paymentId')}"],
+                "iyzico ödemesi alındı ama lisans açılamıyor; MANUEL İADE GEREKİR",
             )
-            return _fail(db, payment, PaymentFailureReason.PROVIDER_ERROR, ip, resp)
         payment.provider_reference = str(resp["paymentId"])[:100]
         try:
             lic = finalize_payment_success(
@@ -194,10 +226,13 @@ def settle_pending_payment(
         _send_license_activated_email(license_req.licensee_user.email, license_req.work.title, lic)
         return SettleOutcome("basarili")
 
-    if not final:
-        return SettleOutcome("beklemede")
     reason = _ERROR_REASONS.get(str(resp.get("errorCode") or ""), PaymentFailureReason.PROVIDER_ERROR)
-    return _fail(db, payment, reason, ip, resp)
+    if _failure_verified(resp, payment, client.secret_key):
+        return _fail(db, payment, reason, ip, resp)
+    if stale:
+        # Token süresi doldu, ödeme alınmadı: sayfa artık ödenemez
+        return _fail(db, payment, reason, ip)
+    return SettleOutcome("beklemede")
 
 
 def _locked_request_and_payment(db: Session, payment_id: int, request_id: int) -> tuple[LicenseRequest, Payment]:
@@ -272,17 +307,20 @@ def initialize_iyzico_payment(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Bu ödeme isteği başka bir lisans talebi için kullanılmıştır.",
             )
-        message = "Bu ödeme zaten başlatıldı; sonucu bekleniyor." if existing.status == PaymentStatus.PENDING else None
-        return _attempt_response(existing, license_req, replay=True, error=message)
+        pending_url = existing.provider_page_url if existing.status == PaymentStatus.PENDING else None
+        return _attempt_response(existing, license_req, url=pending_url, replay=True)
 
     client = make_client()
-    # Önceki bekleyen deneme ödenmiş olabilir: yeni sayfa açmadan önce iyzico'ya sorulur
+    # Önceki bekleyen deneme ödenmiş olabilir: yeni sayfa açmadan önce iyzico'ya sorulur (çift tahsilat yok)
     for pending in db.scalars(
         select(Payment).where(Payment.request_id == license_req.id, Payment.status == PaymentStatus.PENDING)
     ).all():
-        outcome = settle_pending_payment(db, license_req, pending, client, final=is_stale(pending), ip=ip)
-        license_req, _ = _locked_request_and_payment(db, pending.id, license_req.id)
+        outcome = settle_pending_payment(db, license_req, pending, client, ip=ip)
+        license_req, pending = _locked_request_and_payment(db, pending.id, license_req.id)
         if outcome.kind == "beklemede":
+            if pending.provider_page_url and not is_stale(pending):
+                # Alıcı iyzico sayfasını kapatmış olabilir: aynı sayfaya (aynı token) geri gönderilir
+                return _attempt_response(pending, license_req, url=pending.provider_page_url, replay=True)
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=PENDING_EXISTS_MESSAGE)
 
     # 409: ödeme beklemiyor / ücretsiz / pay dağılımı geçersiz. Paylar sonuç doğrulanınca yeniden hesaplanır.
@@ -316,7 +354,7 @@ def initialize_iyzico_payment(
             iyz.build_initialize_payload(
                 conversation_id=conversation_id,
                 basket_id=_basket_id(license_req),
-                buyer_id=f"EL-U{licensee_user.id}",
+                buyer_id=f"EL-ODEME-{payment.id}",  # kullanıcıya bağlanamayan, ödeme başına kimlik
                 amount=payment.amount,
                 currency=payment.currency,
                 item_id=f"TERMS-{license_req.terms_id}",
@@ -328,16 +366,16 @@ def initialize_iyzico_payment(
         resp = {}
 
     page_url = str(resp.get("paymentPageUrl") or "")
-    host = urlsplit(page_url).hostname or ""
     ok = (
         resp.get("status") == "success"
         and resp.get("token")
         and resp.get("conversationId") == conversation_id
         and iyz.initialize_signature_ok(client.secret_key, resp)
-        and urlsplit(page_url).scheme == "https"
-        and host.endswith(".iyzipay.com")
+        and _is_iyzico_page(page_url)
     )
     license_req, payment = _locked_request_and_payment(db, payment.id, license_req.id)
+    if payment.status != PaymentStatus.PENDING:
+        return _attempt_response(payment, license_req, replay=True)
     if not ok:
         logger.error(
             "iyzico başlatılamadı (ödeme %s): status=%s errorCode=%s",
@@ -350,6 +388,7 @@ def initialize_iyzico_payment(
         )
 
     payment.provider_token = str(resp["token"])[:64]
+    payment.provider_page_url = page_url
     db.commit()
     return _attempt_response(payment, license_req, url=page_url)
 
@@ -384,7 +423,7 @@ def iyzico_callback(
 
     try:
         license_req, payment = _locked_request_and_payment(db, found.id, found.request_id)
-        outcome = settle_pending_payment(db, license_req, payment, make_client(), final=True, ip=get_client_ip(request))
+        outcome = settle_pending_payment(db, license_req, payment, make_client(), ip=get_client_ip(request))
     except Exception:
         db.rollback()
         logger.exception("iyzico geri dönüşü işlenemedi (ödeme %s)", found.id)
@@ -394,20 +433,27 @@ def iyzico_callback(
 
 def reconcile_pending_iyzico_payments(db: Session, *, now: datetime | None = None) -> int:
     """Günlük görev: geri dönüşü gelmemiş bekleyen iyzico ödemelerini retrieve ile sonuçlandırır.
-    Ödenmişse Aktif olur; ödenmemiş ve süresi geçmişse başarısız yazılır; aksi hâlde beklemede kalır.
+    Ödenmişse Aktif olur; ödenmemiş ve token süresi geçmişse başarısız yazılır; aksi hâlde beklemede
+    kalır. Her ödeme kendi işleminde; birinin hatası diğerlerini ve görevin geri kalanını durdurmaz.
     Sonuçlanan kayıt sayısını döndürür."""
-    pending = db.scalars(
-        select(Payment).where(
+    if ayarlar().odeme_saglayici != "iyzico":
+        return 0
+    pending_ids = db.execute(
+        select(Payment.id, Payment.request_id).where(
             Payment.status == PaymentStatus.PENDING, Payment.provider == PaymentProvider.IYZICO_SANDBOX
         )
     ).all()
-    if not pending or ayarlar().odeme_saglayici != "iyzico":
+    if not pending_ids:
         return 0
     client = make_client()
     settled = 0
-    for p in pending:
-        license_req, payment = _locked_request_and_payment(db, p.id, p.request_id)
-        outcome = settle_pending_payment(db, license_req, payment, client, final=is_stale(payment, now), ip=None)
-        db.commit()  # beklemede kalan için satır kilidini bırak
-        settled += outcome.kind != "beklemede"
+    for payment_id, request_id in pending_ids:
+        try:
+            license_req, payment = _locked_request_and_payment(db, payment_id, request_id)
+            outcome = settle_pending_payment(db, license_req, payment, client, ip=None, now=now)
+            db.commit()  # beklemede kalan için satır kilidini bırak
+            settled += outcome.kind != "beklemede"
+        except Exception:
+            db.rollback()
+            logger.exception("Bekleyen iyzico ödemesi sonuçlandırılamadı (ödeme %s)", payment_id)
     return settled

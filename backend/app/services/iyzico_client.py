@@ -163,7 +163,10 @@ class IyzicoClient:
             with httpx.Client(base_url=IYZICO_SANDBOX_URL, timeout=TIMEOUT_SECONDS, transport=self._transport) as c:
                 resp = c.post(path, content=body.encode("utf-8"), headers=headers)
             # Fiyatlar Decimal okunur: float yuvarlaması imzayı bozmasın
-            return json.loads(resp.text, parse_float=Decimal)
+            data = json.loads(resp.text, parse_float=Decimal)
+            if not isinstance(data, dict):
+                raise ValueError("JSON nesnesi değil")
+            return data
         except (httpx.HTTPError, ValueError) as exc:
             logger.warning("iyzico isteği başarısız (%s): %s", path, type(exc).__name__)
             raise IyzicoUnavailable(path) from exc
