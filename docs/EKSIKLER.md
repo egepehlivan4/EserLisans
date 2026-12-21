@@ -158,6 +158,17 @@ Bilinen sınırlar ve açık maddeler:
   kayboluyor. Süresi dolmuş talepte incelemede olmayan bekleyen ödeme için de "e-postayla bildirilecek" notu
   çıkıyor (o durumda e-posta gitmiyor). NIT: model → router tembel içe aktarımı; kayıp geri dönüşün "öde"de
   sonuçlanmasında `idempotent_replay=True`.
+- **5126 (21.12.2026, canlı ölçüm):** "Gönderilen token üye işyerine ait değildir". iyzico belgelerinde
+  (hata kodları ve Checkout Form retrieve sayfaları) tanımı yok. Anahtarlar yenilendikten sonra eski
+  token'ların hepsi, ÖDENMİŞ olanlar da (ödeme 1 ve 4, önce imzalı SUCCESS), 5126 döndürdü; daha sonra açılan
+  ödenmemiş ödeme 15 normal 5122 döndürdü. Ödeme 3 aynı gün önce 5122 döndürüyordu. 5126 ödeme yokluğunu göstermez, token'ın başka üye işyeri kimliğiyle
+  oluşturulduğunu gösterir; bu yüzden "ödeme yok" kanıtı sayılmaz, ödeme incelemede kalır (fikstürler
+  `*_anahtar_yenilendi_5126.json`). Ödenmiş token'ın ≈24 saat sonraki yanıtı hâlâ ölçülmedi (anahtar
+  yenilemesi eski ölçümü bozdu).
+- **Açık (5126 ile ilgili):** anahtar yenilemesinden önce açılmış bekleyen ödeme (ödeme 3) artık iyzico'ya
+  sorulamıyor; eski anahtarın panelinden bakılıp betikle sonuçlandırılmalı. Betik 5126'da iyzico'nun görüşünü
+  bilmediği için `basarisiz`ı `--iade-edildi` olmadan kabul ediyor; anahtar yenilenmeden önce bekleyen
+  iyzico ödemeleri sonuçlandırılmalı.
 - **Ölçülmedi:** 3DS bilerek başarısız olunca iyzico'nun geri dönüş gönderip göndermediği (gönderirse ödeme
   incelemeye düşer); 3DS sayfası açıkken retrieve; 1800 sn sonra sayfanın ödeme alıp almadığı.
 - Şekil 12'deki `402 Ödeme alınamadı` Tablo 37 ile çelişiyor (uygulama 200 + `failed` döner); şekil güncellenecek.

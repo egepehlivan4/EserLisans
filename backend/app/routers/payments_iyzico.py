@@ -54,6 +54,9 @@ PENDING_STALE_AFTER = timedelta(minutes=35)
 # alınmadığına dair olumlu kanıtla yazılır:
 #   5122 "Gönderilen tokena ait ödeme bilgisi bulunamadı" (sayfa açılıp hiç ödenmedi)
 #   paymentStatus=FAILURE (kart reddedildi) — conversationId, basketId ve token bu ödemeye ait olmalı
+# Yalnızca 5122 ("Gönderilen tokena ait ödeme bilgisi bulunamadı") "ödeme yok" kanıtıdır. 5126 ("Gönderilen
+# token üye işyerine ait değildir") DEĞİLDİR: canlıda anahtarlar yenilenince eski token'ların hepsi, ödenmiş
+# olanlar da, 5126 döndürdü (fikstürler *_anahtar_yenilendi_5126.json); böyle ödeme incelemede kalır.
 NO_PAYMENT_ERROR_CODES = frozenset({"5122"})
 
 # iyzico hata kodu → FR-4.7.10 nedeni (docs.iyzico.com test kartları ve hata kodları)
