@@ -422,8 +422,42 @@ def test_talep_onaylandi_yalnizca_hepsi_onaylayinca_aliciya(
     client.post(f"/api/license-requests/{req_id}/decision", headers=w.a2_h, json={"decision": "approved"})
     (msg,) = outbox.find("Lisans talebiniz onaylandı")
     assert msg["To"] == w.lic.email
-    assert TITLE in _body(msg) and _links(msg) == [f"{APP_URL}/buyer"]
+    assert TITLE in _body(msg) and _links(msg) == [f"{APP_URL}/buyer?sozlesme={req_id}"]
     _assert_turkish(msg)
+
+
+def test_talep_onaylandi_baglantisi_ilgili_talebin_sozlesmesini_acar(
+    client: TestClient, db_session: Session, approved_publisher_user: User, outbox: Outbox
+):
+    """Tablo 35 "sözleşmeyi kabul etme bağlantısı": bağlantı genel /buyer değil, onaylanan talebe gider.
+    Bağlantıdaki numara alıcının sözleşme bekleyen talebidir ve ön yüz bu parametreyi okur."""
+    from pathlib import Path
+    from urllib.parse import parse_qs, urlsplit
+
+    w = _two_author_work(client, db_session, approved_publisher_user)
+    other_req = _request(client, w)  # aynı alıcının ikinci, onaylanmamış talebi bağlantıya karışmamalı
+    client.post(f"/api/license-requests/{other_req}/decision", headers=w.pub_h,
+                json={"decision": "rejected", "comment": "Bu talep uygun değil."})
+    req_id = _request(client, w)
+    outbox.messages.clear()
+    _approve_all(client, w, req_id)
+
+    (msg,) = outbox.find("Lisans talebiniz onaylandı")
+    (link,) = _links(msg)
+    parts = urlsplit(link)
+    assert f"{parts.scheme}://{parts.netloc}" == APP_URL and parts.path == "/buyer"
+    assert parse_qs(parts.query) == {"sozlesme": [str(req_id)]}
+
+    target = client.get(f"/api/license-requests/{req_id}", headers=w.lic_h).json()
+    assert target["status"] == "approved"  # bağlantının açtığı talep sözleşme onayı bekliyor
+    acc = client.post(f"/api/license-requests/{req_id}/accept-contract", headers=w.lic_h, json={"accepted": True})
+    assert acc.status_code == 200 and acc.json()["status"] == "awaiting_payment"
+
+    # Ön yüz sözleşmesi: BuyerPanel ?sozlesme= parametresiyle sözleşme penceresini açar
+    buyer_panel = Path(__file__).resolve().parents[2] / "frontend" / "src" / "pages" / "BuyerPanel.tsx"
+    if buyer_panel.exists():
+        source = buyer_panel.read_text(encoding="utf-8")
+        assert "searchParams.get('sozlesme')" in source and "setContractModalReq(req)" in source
 
 
 def test_talep_reddedildi_gerekceyle_aliciya(
