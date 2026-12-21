@@ -4,6 +4,7 @@ Varsayılan çalıştırmada iyzico taklit edilir (httpx.MockTransport). @pytest
 gerçek sandbox'a gider; pytest.ini onları varsayılan olarak atlar: `pytest -m iyzico`.
 """
 import base64
+from contextlib import contextmanager
 from decimal import Decimal
 import hashlib
 import hmac
@@ -198,14 +199,12 @@ def test_gizli_anahtar_hata_mesaji_ve_gunlukte_gorunmez(caplog):
     assert not leaked, "anahtar hata mesajında ya da günlükte göründü"
 
 
-def test_http_kutuphane_gunlukleri_uygulama_acilisinda_warning_seviyesinde(caplog):
-    """Codex r5: Authorization başlığı (base64 API anahtarı) HTTP ayıklama günlüğüne düşmesin. Uygulama
-    açılışı httpx/httpcore günlüklerini WARNING'e sabitler; kök günlük DEBUG olsa da gerçek bir
-    taşıyıcıyla yapılan istekte bu kütüphanelerden hiçbir kayıt çıkmaz."""
+@contextmanager
+def _local_iyzico_server():
+    """Gerçek bir HTTP taşıyıcısının gideceği yerel sahte iyzico (httpx/httpcore günlükleri gerçekten üretilir)."""
     import threading
     from http.server import BaseHTTPRequestHandler, HTTPServer
-
-    import app.main  # noqa: F401  (açılış ayarı)
+    import unittest.mock as mock
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -218,21 +217,60 @@ def test_http_kutuphane_gunlukleri_uygulama_acilisinda_warning_seviyesinde(caplo
         def log_message(self, *args):
             pass
 
-    assert logging.getLogger("httpx").level == logging.WARNING
-    assert logging.getLogger("httpcore").level == logging.WARNING
     server = HTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        client = iyz.IyzicoClient(SecretStr(_LEAK_API), SecretStr(_LEAK_SECRET), transport=httpx.HTTPTransport())
-        with caplog.at_level(logging.DEBUG):
-            import unittest.mock as mock
-
-            with mock.patch.object(iyz, "IYZICO_SANDBOX_URL", f"http://127.0.0.1:{server.server_port}"):
-                assert client.retrieve("tok-1", "ODEME-1")["errorCode"] == "1000"
+        with mock.patch.object(iyz, "IYZICO_SANDBOX_URL", f"http://127.0.0.1:{server.server_port}"):
+            yield iyz.IyzicoClient(SecretStr(_LEAK_API), SecretStr(_LEAK_SECRET), transport=httpx.HTTPTransport())
     finally:
         server.shutdown()
+
+
+def _http_log_problems(caplog) -> tuple[list, bool]:
     http_records = [r for r in caplog.records if r.name.startswith(("httpx", "httpcore"))]
     leaked = _LEAK_API in caplog.text or "IYZWSv2" in caplog.text
+    return http_records, leaked
+
+
+def test_http_kutuphane_gunlukleri_uygulama_acilisinda_warning_seviyesinde(caplog):
+    """Codex r5: Authorization başlığı (base64 API anahtarı) HTTP ayıklama günlüğüne düşmesin. Uygulama
+    açılışı httpx/httpcore günlüklerini WARNING'e sabitler; kök günlük DEBUG olsa da gerçek bir
+    taşıyıcıyla yapılan istekte bu kütüphanelerden hiçbir kayıt çıkmaz."""
+    import app.main  # noqa: F401  (açılış ayarı)
+
+    assert logging.getLogger("httpx").level == logging.WARNING
+    assert logging.getLogger("httpcore").level == logging.WARNING
+    with _local_iyzico_server() as client, caplog.at_level(logging.DEBUG):
+        assert client.retrieve("tok-1", "ODEME-1")["errorCode"] == "1000"
+    http_records, leaked = _http_log_problems(caplog)
+    assert http_records == []
+    assert not leaked, "yetki başlığı günlüğe düştü"
+
+
+def test_http_kutuphane_gunlukleri_gunluk_gorevde_de_warning_seviyesinde(caplog, monkeypatch):
+    """Scheduler süreci app.main'i yüklemez; daily_jobs.main() açılışta aynı ayarı kendisi yapar. Seviyeler
+    önce sıfırlanır (önceki testlerden kalan ayara güvenilmez); görev içinde gerçek taşıyıcıyla yapılan
+    iyzico isteğinden httpx/httpcore kaydı çıkmaz."""
+    import sys
+
+    from scripts import daily_jobs
+
+    for name in ("httpx", "httpcore"):
+        monkeypatch.setattr(logging.getLogger(name), "level", logging.NOTSET)
+    calls = []
+
+    with _local_iyzico_server() as client:
+        def fake_run_once() -> None:
+            calls.append(client.retrieve("tok-1", "ODEME-1")["errorCode"])
+
+        monkeypatch.setattr(daily_jobs, "run_once", fake_run_once)
+        monkeypatch.setattr(sys, "argv", ["daily_jobs", "--once"])
+        with caplog.at_level(logging.DEBUG):
+            daily_jobs.main()
+    assert calls == ["1000"]
+    assert logging.getLogger("httpx").level == logging.WARNING
+    assert logging.getLogger("httpcore").level == logging.WARNING
+    http_records, leaked = _http_log_problems(caplog)
     assert http_records == []
     assert not leaked, "yetki başlığı günlüğe düştü"
 
@@ -319,6 +357,11 @@ class FakeIyzico:
         if self.retrieve_mode == "unpaid":
             return httpx.Response(200, json={
                 "status": "failure", "errorCode": "5122", "errorMessage": "Gönderilen tokena ait ödeme bilgisi bulunamadı",
+                "conversationId": init["conversationId"], **self.tamper,
+            })
+        if self.retrieve_mode == "foreign_token":  # canlı: anahtar yenilenince eski token'lar, ödenmiş olsa da
+            return httpx.Response(200, json={
+                "status": "failure", "errorCode": "5126", "errorMessage": "Gönderilen token üye işyerine ait değildir",
                 "conversationId": init["conversationId"], **self.tamper,
             })
         if self.retrieve_mode == "system_error":
@@ -653,6 +696,7 @@ def test_fraud_durumu(client, db_session, fake_iyzico, awaiting, fraud, expected
         ("unpaid", "failed", "provider_error"),  # 5122: sayfa açılıp ödenmedi
         ("decline", "failed", "insufficient_funds"),  # son deneme reddedildi
         ("threeds", "pending", None),  # süresi doldu ama 3DS'te kalmış: belirsiz → inceleme
+        ("foreign_token", "pending", None),  # 5126: token başka üye işyeri kimliğine ait, ödeme yok kanıtı değil
         ("system_error", "pending", None),  # belirsiz → inceleme
         ("http500", "pending", None),  # ulaşılamadı → hiçbir şey yazılmaz
     ],
@@ -1011,6 +1055,31 @@ def test_betik_basarisiz_isaretler_ve_e_posta(client, db_session, fake_iyzico, a
     assert any(s.startswith("Ödemeniz alınamadı") for _, s in fake_iyzico.emails)
 
 
+@pytest.mark.parametrize("final_status", ["ACTIVE", "EXPIRED"])  # ödeme bekleyen talep yalnızca bunlara geçer
+def test_betik_basarisiz_talep_aktif_ya_da_sonuclanmissa_e_posta_gitmez(
+    client, db_session, fake_iyzico, awaiting, monkeypatch, final_status
+):
+    """Canlı vaka (ödeme 3): talep başka bir ödemeyle Aktif olmuştu; incelemedeki eski ödeme elle başarısız
+    kapatılınca alıcıya "Ödemeniz alınamadı … yeni talep açabilirsiniz" gitti. Talep ödeme beklemiyorsa
+    e-posta gitmez; ödeme başarısız yazılır ve denetim kayıtları (payment.failed, manual_resolution) kalır."""
+    from app.models.enums import PaymentFailureReason, RequestStatus
+    from app.models.licensing import LicenseRequest
+    from scripts.iyzico_odeme_sonuclandir import resolve_payment
+
+    req_id, payment_id, lic_h = _held_payment(client, db_session, fake_iyzico, awaiting, monkeypatch)
+    req = db_session.get(LicenseRequest, req_id)
+    req.status = RequestStatus[final_status]
+    db_session.commit()
+    fake_iyzico.emails.clear()
+    resolve_payment(db_session, payment_id, sonuc="basarisiz", gerekce="Sandbox testi: sayfa ödenmeden kapatıldı",
+                    neden=PaymentFailureReason.PROVIDER_ERROR, iade_edildi=True)
+    assert _payment_status(db_session, payment_id) == "failed"
+    assert _audit_row(db_session, "payment.failed").entity_id == str(payment_id)
+    assert _audit_row(db_session, "payment.manual_resolution").new_value["sonuc"] == "basarisiz"
+    subjects = [s for _, s in fake_iyzico.emails]
+    assert not any(s.startswith("Ödemeniz alınamadı") for s in subjects), subjects
+
+
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     [
@@ -1169,6 +1238,32 @@ def test_kayitli_ret_ve_hata_yanitlari_imzasiz_ve_odeme_yok_kaniti(name):
     assert _no_payment_evidence(resp, payment, SimpleNamespace(id=rec["talep_id"]))
     assert not _no_payment_evidence(resp, SimpleNamespace(id=999, provider_token=resp.get("token"), callback_received_at=None),
                                     SimpleNamespace(id=rec["talep_id"]))
+
+
+@pytest.mark.parametrize("name", [
+    "retrieve_acilmadi_anahtar_yenilendi_5126", "retrieve_odendi_anahtar_yenilendi_5126",
+])
+def test_kayitli_5126_yaniti_odeme_yok_kaniti_degil(name):
+    """Canlı gözlem: anahtarlar yenilendikten sonra eski token'ların hepsi, ÖDENMİŞ olanlar da, imzasız 5126
+    ("Gönderilen token üye işyerine ait değildir") döndürüyor. 5126 ödeme yokluğunu göstermez; geri dönüş
+    gelmemiş ve sayfa süresi dolmuş olsa da ödeme başarısız yazılmaz, incelemede kalır."""
+    from types import SimpleNamespace
+
+    from app.routers.payments_iyzico import _no_payment_evidence
+
+    rec = _fixture(name)
+    resp = rec["yanit"]
+    assert resp["errorCode"] == "5126" and rec["imza_var"] is False and "signature" not in resp
+    payment = SimpleNamespace(id=rec["odeme_id"], provider_token="tok", callback_received_at=None)
+    assert not _no_payment_evidence(resp, payment, SimpleNamespace(id=rec["talep_id"]))
+
+
+def test_kayitli_odenmis_token_anahtar_yenilenince_5126_doner():
+    """Aynı ödeme (1): önce imzalı SUCCESS, anahtar yenilenince 5126. 5126'yı "ödeme yok" saymak ödenmiş
+    ödemeyi başarısız yazardı."""
+    before, after = _fixture("retrieve_odendi"), _fixture("retrieve_odendi_anahtar_yenilendi_5126")
+    assert before["odeme_id"] == after["odeme_id"] and after["kayit_durumu"] == "succeeded"
+    assert before["yanit"]["paymentStatus"] == "SUCCESS" and after["yanit"]["errorCode"] == "5126"
 
 
 @postgres_only

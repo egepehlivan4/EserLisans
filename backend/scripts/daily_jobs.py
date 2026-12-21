@@ -9,6 +9,7 @@ from datetime import datetime, time, timedelta
 import logging
 import time as time_module
 
+from app.core.logging import quiet_http_loggers
 from app.core.turkce import ISTANBUL
 from app.database import OturumFabrikasi
 from app.routers.licensing import process_license_expirations
@@ -46,6 +47,7 @@ def main() -> None:
     parser.add_argument("--at", default="03:30", help="Günlük çalışma saati, SS:DD (İstanbul)")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    quiet_http_loggers()  # iyzico retrieve istekleri günlüğe düşmesin (app/core/logging.py)
 
     if args.once:
         run_once()

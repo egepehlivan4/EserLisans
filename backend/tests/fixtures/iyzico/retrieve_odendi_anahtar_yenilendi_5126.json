@@ -1,0 +1,19 @@
+{
+  "odeme_id": 1,
+  "talep_id": 1,
+  "kayit_durumu": "succeeded",
+  "sorgu_zamani": "2026-12-21T20:02:12.351772+00:00",
+  "odeme_yasi_dk": 260.8,
+  "imza_var": false,
+  "imza_dogru": null,
+  "yanit": {
+    "status": "failure",
+    "errorCode": "5126",
+    "errorMessage": "Gönderilen token üye işyerine ait değildir",
+    "locale": "tr",
+    "systemTime": 1797883332836,
+    "conversationId": "ODEME-1"
+  },
+  "not": "ÖDENMİŞ token (önce imzalı SUCCESS, retrieve_odendi.json); anahtarlar yenilendikten sonra imzasız 5126. 5126 ödeme yokluğunu değil, token'ın başka üye işyeri kimliğiyle oluşturulduğunu gösterir.",
+  "kaynak": "iyzico sandbox, canlı retrieve (2026-12-21, anahtar yenilemesinden sonra); yanıtta kart/kimlik alanı yok"
+}

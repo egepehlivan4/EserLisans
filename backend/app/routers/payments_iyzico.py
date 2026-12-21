@@ -54,6 +54,9 @@ PENDING_STALE_AFTER = timedelta(minutes=35)
 # alınmadığına dair olumlu kanıtla yazılır:
 #   5122 "Gönderilen tokena ait ödeme bilgisi bulunamadı" (sayfa açılıp hiç ödenmedi)
 #   paymentStatus=FAILURE (kart reddedildi) — conversationId, basketId ve token bu ödemeye ait olmalı
+# Yalnızca 5122 ("Gönderilen tokena ait ödeme bilgisi bulunamadı") "ödeme yok" kanıtıdır. 5126 ("Gönderilen
+# token üye işyerine ait değildir") DEĞİLDİR: canlıda anahtarlar yenilenince eski token'ların hepsi, ödenmiş
+# olanlar da, 5126 döndürdü (fikstürler *_anahtar_yenilendi_5126.json); böyle ödeme incelemede kalır.
 NO_PAYMENT_ERROR_CODES = frozenset({"5122"})
 
 # iyzico hata kodu → FR-4.7.10 nedeni (docs.iyzico.com test kartları ve hata kodları)
@@ -141,12 +144,16 @@ def _verification_problems(resp: dict, payment: Payment, license_req: LicenseReq
 
 def send_payment_failed_email(license_req: LicenseRequest, *, detail: str, in_review: bool) -> None:
     """İncelemedeki ya da elle sonuçlandırılan ödeme başarısız: alıcıya "e-postayla bildirilecek" sözü
-    (Tablo 35 dışı, EKSIKLER 0.7). Yeniden deneme yalnızca talep hâlâ ödeme bekliyorsa önerilir."""
-    retry = (
-        "Taleplerim'den yeniden ödeme yapabilirsiniz."
-        if license_req.status == RequestStatus.AWAITING_PAYMENT
-        else "Lisans almak için yeni talep açabilirsiniz."
-    )
+    (Tablo 35 dışı, EKSIKLER 0.7). Yalnızca talep hâlâ ödeme bekliyorsa gönderilir: talep Aktif (başka bir
+    ödemeyle) ya da sonuçlanmışsa "ödemeniz alınamadı" yanıltıcıdır; o zaman yalnızca denetim kaydı kalır
+    (çağıran yazar)."""
+    if license_req.status != RequestStatus.AWAITING_PAYMENT:
+        logger.info(
+            "Başarısız ödeme e-postası gönderilmedi: talep %s ödeme beklemiyor (%s).",
+            license_req.id, license_req.status.value,
+        )
+        return
+    retry = "Taleplerim'den yeniden ödeme yapabilirsiniz."
     send_transactional_email(
         to_email=license_req.licensee_user.email,
         subject=f"Ödemeniz alınamadı: {license_req.work.title}",
