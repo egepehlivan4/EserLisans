@@ -136,10 +136,13 @@ Canlı sandbox gözlemleri (21.12.2026, `backend/tests/fixtures/iyzico`, maskeli
 formülümüzle doğrulanıyor; reddedilen kart (10051) ve hiç ödenmemiş sayfa (5122) yanıtları **imzasız**;
 iyzico reddi kendi sayfasında gösterip geri dönüş göndermiyor; tüm yanıtlar HTTP 200. Sayfa süresi dolduktan sonra (≈37 dk) ödenmiş
 token hâlâ imzalı SUCCESS, reddedilen FAILURE 10051, ödenmemiş 5122 döndürüyor; 5122 ödenmiş işlemde görülmedi.
+Aynı sayfada önce reddedilip sonra ödenen işlemde retrieve son denemeyi (imzalı SUCCESS) döndürüyor.
 
 Bilinen sınırlar ve açık maddeler:
 - Ret ve hata yanıtları imzasız olduğundan "başarısız" kararı imzaya değil, token süresinin dolmasına ve
-  conversationId/basketId/token eşleşmesine dayanır; ret sonucu en geç 35 dk sonra kesinleşir.
+  bağlamaya dayanır: 5122 bizim token'ımızla yapılan kimliği doğrulanmış sorgunun cevabıdır (yanıtta token
+  yok; conversationId yalnızca yankıdır), FAILURE'da token ve basketId eşleşmelidir. Geri dönüş gelmişse
+  ret kanıt sayılmaz. Ret sonucu en geç 35 dk sonra kesinleşir.
 - iyzico webhook'u yok (herkese açık HTTPS ister); kayıp geri dönüş başlatmada ve günlük görevde retrieve ile sonuçlanır.
 - İade uç noktası yok: ödenmiş ama lisans açılamayan ödeme incelemeye alınır, iade iyzico panelinden yapılıp betikle `basarisiz` işaretlenir.
 - "Ödemeniz alınamadı" e-postası Tablo 35'te yok; incelemedeki ödeme için verilen "e-postayla bildirilecek" sözü nedeniyle eklendi.

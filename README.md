@@ -124,8 +124,10 @@ iyzico **sandbox** Checkout Form'unu denemek için:
   gösterir, geri dönüş göndermez ve aynı sayfada başka kartla denemeye izin verir; ret ve hata yanıtları
   imzasızdır. Bu yüzden sayfa açıkken (25 dk) hiçbir ret kesin sayılmaz: alıcı geri tuşuyla dönüp yeniden
   **Lisans bedelini öde** derse aynı iyzico sayfasına gider. Token süresi (35 dk) dolunca ödeme yalnızca
-  "ödeme yok" kanıtıyla başarısız yazılır (`5122` ya da bu ödemeye ait `paymentStatus=FAILURE`); sonra yeni
-  deneme açılır. Aynı anda yalnızca bir bekleyen ödeme vardır.
+  "ödeme yok" kanıtıyla başarısız yazılır: kendi token'ımızla sorduğumuzda `5122`, ya da token ve sepet
+  numarası bu ödemeye ait `paymentStatus=FAILURE`. Geri dönüş gelmişse (iyzico yalnızca tamamlanan ödemede
+  geri gönderir) ret kanıt sayılmaz, ödeme incelemeye alınır. Önce reddedilip sonra aynı sayfada ödenen
+  işlemde retrieve son denemeyi (başarı) döndürür. Aynı anda yalnızca bir bekleyen ödeme vardır.
 - **İnceleme:** sonucu otomatik kesinleşemeyen ödeme (doğrulanamayan başarı, iyzico fraud incelemesi,
   ödenmiş ama lisans açılamayan talep, süresi dolmuş ama belirsiz sonuç) beklemede kalır ve incelemeye alınır:
   `payment.held_for_review` denetim kaydı ve kritik günlük bir kez yazılır, alıcı "Ödemeniz iyzico
@@ -140,8 +142,10 @@ iyzico **sandbox** Checkout Form'unu denemek için:
       --gerekce "Talep süresi dolmuştu, tutar iade edildi"
   ```
 
-  Gerekçe zorunludur ve `audit_log`'a (`payment.manual_resolution`) yazılır; alıcıya e-posta gider.
-  `basarili` yalnızca talep hâlâ "Ödeme Bekleniyor" ise yapılır; değilse ödeme iade edilip `basarisiz` işaretlenir.
+  Gerekçe zorunludur ve `audit_log`'a (`payment.manual_resolution`, iyzico sorgusunun özetiyle) yazılır;
+  alıcıya e-posta gider. Betik ödeme sayfası hâlâ ödenebilirken (token süresi dolmadan) çalışmaz, iyzico'ya
+  sorar ve iyzico doğrulanmış başarı diyorsa `basarisiz`ı ancak `--iade-edildi` ile yazar; `basarili` için
+  `--iyzico-odeme-no` zorunludur ve yalnızca talep hâlâ "Ödeme Bekleniyor" ise yapılır.
 - **Alıcı bilgileri sabittir, yalnızca sandbox içindir** (NFR-KVKK-3): iyzico'ya ad "Sandbox Alici",
   `email@email.com`, TCKN `74300864791`, telefon `+905350000000` ve iyzico'nun örnek adresi gider; kullanıcıdan
   TCKN, adres ya da telefon alınmaz; kullanıcıya bağlanamayan, ödeme başına bir kimlik (`EL-ODEME-<ödeme no>`)
