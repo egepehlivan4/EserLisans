@@ -37,7 +37,7 @@ def _sqlite_arama_fonksiyonlari(dbapi_connection, _connection_record) -> None:
     from app.services.isbn_service import normalize_turkish  # döngüsel içe aktarım: modeller bu modülü yükler
 
     dbapi_connection.create_function(
-        "eserlisans_normalize", 1, lambda metin: None if metin is None else normalize_turkish(metin),
+        "eserlisans_normalize", 1, normalize_turkish,  # NULL → '' (PostgreSQL fonksiyonu gibi)
         deterministic=True,
     )
     dbapi_connection.create_collation("C", lambda a, b: (a > b) - (a < b))  # kod noktası sırası

@@ -597,20 +597,97 @@ def test_search_turkish_case_isbn_and_author_in_sql(
     assert ids  # yerleştirildi
 
 
+def test_search_author_match_is_per_author(
+    client: TestClient, db_session: Session, approved_publisher_user: User
+):
+    """Yazar araması her yazarın kendi adı içinde yapılır (Codex r1 #2, bilinçli karar): iki yazarın adına
+    yayılan bir metin ("Ayşe Yılmaz Mehmet") eşleşmez; her yazarın adı tek başına eşleşir."""
+    from decimal import Decimal
+
+    from app.models.catalog import WorkAuthor
+
+    first = _create_author(db_session, "ayse@yazar.com", "Ayşe", "Yılmaz")
+    second = _create_author(db_session, "mehmet@yazar.com", "Mehmet", "Kaya")
+    [work_id] = _seed_licensable_works(db_session, approved_publisher_user, first, ["Ortak Kitap"])
+    db_session.scalars(select(WorkAuthor).where(WorkAuthor.work_id == work_id)).one().split_percent = Decimal("50")
+    db_session.add(WorkAuthor(work_id=work_id, author_id=second.id, split_percent=Decimal("50")))
+    db_session.commit()
+    _create_licensee(db_session)
+    lic_h = auth_headers(client, "alici@nlp.com", "AliciSifre123!")
+
+    def ids(**params: str) -> list[int]:
+        return [w["id"] for w in client.get("/api/works", headers=lic_h, params=params).json()]
+
+    assert ids(q="ayse yilmaz") == [work_id]
+    assert ids(q="Mehmet Kaya") == [work_id]
+    assert ids(author="mehmet") == [work_id]
+    assert ids(q="Ayşe Yılmaz Mehmet") == []
+    assert ids(author="yilmaz mehmet") == []
+
+
+def test_search_filters_sorts_and_limits_in_sql(
+    client: TestClient, db_session: Session, approved_publisher_user: User
+):
+    """NFR-PER-3, DB-7: süzme, sıralama ve sınır veritabanı sorgusunda; uygulama bütün eserleri çekmez."""
+    from sqlalchemy import event
+
+    author = _create_author(db_session, "sorgu@yazar.com", "Sorgu", "Yazar")
+    _seed_licensable_works(db_session, approved_publisher_user, author, ["Deniz Feneri", "Dağ Evi", "Deniz Kızı"])
+    _create_licensee(db_session)
+    lic_h = auth_headers(client, "alici@nlp.com", "AliciSifre123!")
+    statements: list[str] = []
+
+    def capture(conn, cursor, statement, parameters, context, executemany):  # noqa: ARG001
+        if "FROM works" in statement and "ORDER BY" in statement:
+            statements.append(statement)
+
+    engine = db_session.get_bind()
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        r = client.get("/api/works", headers=lic_h, params={"q": "deniz", "limit": 1})
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert [w["title"] for w in r.json()] == ["Deniz Feneri"]
+    [sql] = statements
+    assert "eserlisans_normalize(works.title) LIKE" in sql
+    assert "LIMIT" in sql and "COLLATE" in sql
+
+
 @postgres_only
 def test_pg_normalize_function_matches_python(db_session: Session):
     """DB-7: veritabanındaki eserlisans_normalize, Python'daki normalize_turkish ile aynı sonucu verir; aksi
-    hâlde arama ve sıralama veritabanında farklı davranırdı."""
+    hâlde arama ve sıralama veritabanında farklı davranırdı. Örneklerin yanında Python'un tanıdığı BÜTÜN kod
+    noktaları tek başına ve iki harf arasında denetlenir (Codex r1 #1). Python 3.13'ün (Unicode 15.1) bilmediği,
+    PostgreSQL'in (Unicode 16) tanıdığı kod noktaları karşılaştırılamaz; bunlar atlanır."""
+    import unicodedata
+
     from sqlalchemy import text
 
     samples = [
         "İSTANBUL", "ISTANBUL", "ıstanbul", "Çağdaş Türk Dili", "ŞİİRLER", "Göğüs Ölçüsü", "Âşık Veysel",
-        "Îmân ve Ûmit", "  boşluklu başlık\t", "Yüzde %50 Kitap", "Alt_Çizgi", "Café Crème", "ﬁligran",
-        "Naïve Résumé", "KIRMIZI ışık", "Eser 001", "",
+        "Îmân ve Ûmit", "  boşluklu başlık\t", "\u00a0\u3000Başlık\u2028", "Yüzde %50 Kitap", "Alt_Çizgi",
+        "Café Crème", "ﬁligran", "Naïve Résumé", "KIRMIZI ışık", "Eser 001", "",
     ]
     for sample in samples:
         got = db_session.execute(text("SELECT eserlisans_normalize(:s)"), {"s": sample}).scalar_one()
         assert got == normalize_turkish(sample), sample
+    assert db_session.execute(text("SELECT eserlisans_normalize(NULL)")).scalar_one() == normalize_turkish(None)
+
+    code_points = [
+        c for c in range(1, 0x110000)
+        if not 0xD800 <= c <= 0xDFFF and unicodedata.category(chr(c)) != "Cn"
+    ]
+    mismatches: list[str] = []
+    for template in ("{}", "x{}y"):
+        for start in range(0, len(code_points), 100_000):
+            chunk = [template.format(chr(c)) for c in code_points[start:start + 100_000]]
+            got = db_session.execute(
+                text("SELECT eserlisans_normalize(s) FROM unnest(CAST(:a AS text[])) WITH ORDINALITY AS t(s, n) ORDER BY n"),
+                {"a": chunk},
+            ).scalars().all()
+            mismatches += [f"U+{ord(s[-1] if template == '{}' else s[1]):04X}" for s, g in zip(chunk, got)
+                           if g != normalize_turkish(s)]
+    assert mismatches == [], mismatches[:20]
 
 
 def test_licensee_view_hides_shares_and_admin_sees_no_works(

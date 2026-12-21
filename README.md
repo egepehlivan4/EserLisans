@@ -282,12 +282,18 @@ docker compose exec db psql -U eserlisans -d postgres -c "ALTER DATABASE eserlis
 # 3. Boş veritabanı oluşturup yedeği yükleyin
 docker compose exec db createdb -U eserlisans eserlisans
 docker compose exec -T db pg_restore -U eserlisans -d eserlisans --no-owner --no-privileges --exit-on-error < yedekler/<dosya>.dump
-# 4. Başlatın: migrate şema geçişlerini tamamlar ve uygulama rolünün yetkilerini yeniden verir
-docker compose up -d
+# 4. Uygulamayı başlatın (zamanlayıcı ve yedek henüz değil). migrate şema geçişlerini tamamlar ve uygulama
+#    rolünün yetkilerini yeniden verir.
+docker compose up -d migrate backend web
+# 5. Denetleyin: servisler sağlıklı mı, migrate hatasız mı?
+docker compose ps
+docker compose logs migrate
+# 6. Yönetici hesabıyla giriş yapıp verinin doğru olduğunu gördükten sonra zamanlayıcıyı ve yedeği başlatın
+docker compose up -d scheduler backup
 ```
 
-Sonra `docker compose ps` ile servislerin sağlıklı olduğunu ve `docker compose logs migrate` ile hata olmadığını
-denetleyin, yönetici hesabıyla giriş yapın. Her şey doğruysa eski veritabanını silin:
+Zamanlayıcı denetimden önce başlatılmaz: geri yüklenen veride süresi dolan lisanslar, ödeme zaman aşımları,
+e-postalar ve iyzico sorguları için hemen çalışırdı. Her şey doğruysa eski veritabanını silin:
 `docker compose exec db dropdb -U eserlisans eserlisans_eski_<tarih>`.
 
 Bu adımlar 22.12.2026'da ayrı, geçici bir compose projesinde denendi; ana veritabanına dokunulmadı:
@@ -296,8 +302,8 @@ Bu adımlar 22.12.2026'da ayrı, geçici bir compose projesinde denendi; ana ver
 - 16 tablonun satır sayıları ana sistemle eşit çıktı.
 - Uygulama rolü okuyabildi; arama ve talep listesi çalıştı.
 - Boş veritabanından sağlıklı backend'e 12 sn sürdü.
-- Denemede 4. adımda yalnızca `migrate` ve `backend` başlatıldı; zamanlayıcı gerçek verinin kopyasıyla e-posta
-  göndermesin diye çalıştırılmadı.
+- Denemede 4. adımda `migrate` ve `backend` başlatıldı. `web` port çakışmasın diye, 6. adım ise geçici kopya
+  e-posta göndermesin diye çalıştırılmadı.
 
 Ayrıntı: [`docs/olcum-sonuclari.md`](docs/olcum-sonuclari.md).
 
