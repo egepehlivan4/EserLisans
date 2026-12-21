@@ -2,6 +2,7 @@ import type {
   AiUsageType,
   DecimalValue,
   IntendedUse,
+  PaymentFailureReason,
   PermissionLevel,
   RequestStatus,
   TermsStatus,
@@ -101,6 +102,14 @@ export const AI_USAGE_LABELS: Record<AiUsageType, string> = {
   fine_tuning: 'İnce Ayar (Fine-tuning)',
   evaluation: 'Değerlendirme / Benchmark',
   other: 'Diğer',
+};
+
+// FR-4.7.10: "Ödeme alınamadı" mesajında sağlayıcının gerekçesi
+export const PAYMENT_FAILURE_LABELS: Record<PaymentFailureReason, string> = {
+  insufficient_funds: 'Yetersiz bakiye.',
+  invalid_card: 'Kart bilgisi hatalı ya da kart kullanılamıyor.',
+  suspected_fraud: 'Şüpheli işlem uyarısı.',
+  provider_error: 'Ödeme sağlayıcısına ulaşılamadı ya da sonuç doğrulanamadı, lütfen tekrar deneyin.',
 };
 
 export const METADATA_SOURCE_LABELS: Record<WorkMetadataSource, string> = {

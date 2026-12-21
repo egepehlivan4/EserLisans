@@ -6,8 +6,12 @@ import { apiFetch } from '../api/client';
 import type {
   AiUsageType,
   IntendedUse,
+  IyzicoInitializeResponse,
   LicenseRequest,
   PaymentAttemptResponse,
+  PaymentConfig,
+  PaymentFailureReason,
+  PaymentProviderSetting,
   PermissionLevel,
   SimulationScenario,
   UsageReport,
@@ -15,15 +19,26 @@ import type {
 } from '../types';
 import {
   AI_USAGE_LABELS,
-  INTENDED_USE_LABELS,
-  PERMISSION_LABELS,
-  REQUEST_STATUS_META,
   formatDate,
   formatDateTime,
   formatMoney,
+  INTENDED_USE_LABELS,
+  PAYMENT_FAILURE_LABELS,
+  PERMISSION_LABELS,
+  REQUEST_STATUS_META,
 } from '../utils/format';
 
 type BuyerTab = 'catalog' | 'requests' | 'usage' | 'audit';
+
+// Yalnızca iyzico'nun ödeme sayfasına yönlendirilir (açık yönlendirme yok)
+function isIyzicoPaymentPage(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'https:' && u.hostname.endsWith('.iyzipay.com');
+  } catch {
+    return false;
+  }
+}
 
 function generateIdempotencyKey(requestId: number): string {
   const randomPart =
@@ -119,6 +134,39 @@ export function BuyerPanel() {
 
   // "Talep onaylandı" e-postasındaki bağlantı: /buyer?sozlesme=<talep no> (Tablo 35)
   const [searchParams, setSearchParams] = useSearchParams();
+
+  // Ödeme sağlayıcısını sunucu belirler (ODEME_SAGLAYICI); okunamazsa simülasyon varsayılır
+  const [paymentProvider, setPaymentProvider] =
+    useState<PaymentProviderSetting>('simulasyon');
+  useEffect(() => {
+    apiFetch<PaymentConfig>('/api/payments/config')
+      .then((cfg) => setPaymentProvider(cfg.saglayici))
+      .catch(() => setPaymentProvider('simulasyon'));
+  }, []);
+
+  // iyzico ödeme sayfasından dönüş: /buyer?odeme=basarili|basarisiz|beklemede&talep=<no>&neden=<neden>
+  useEffect(() => {
+    const result = searchParams.get('odeme');
+    if (!result) return;
+    const talep = searchParams.get('talep');
+    const reason = searchParams.get('neden') as PaymentFailureReason | null;
+    const ref = talep ? ` (Talep #${talep})` : '';
+    setActiveTab('requests');
+    if (result === 'basarili') {
+      setError('');
+      setFeedback(`Ödeme onaylandı${ref}. Lisansınız aktifleşti; lisans numaranız Taleplerim'de.`);
+    } else if (result === 'beklemede') {
+      setFeedback(
+        `Ödemenizin sonucu henüz doğrulanamadı${ref}. Birkaç dakika sonra talep durumunu yeniden kontrol edin; ödeme iki kez alınmaz.`
+      );
+    } else {
+      const detail = reason && PAYMENT_FAILURE_LABELS[reason] ? ` ${PAYMENT_FAILURE_LABELS[reason]}` : '';
+      setFeedback('');
+      setError(`Ödeme alınamadı${ref}.${detail} Talebiniz "Ödeme Bekleniyor" durumunda; yeniden deneyebilirsiniz.`);
+    }
+    loadRequests();
+    setSearchParams({}, { replace: true });
+  }, [searchParams, setSearchParams, loadRequests]);
   useEffect(() => {
     const target = searchParams.get('sozlesme');
     if (!target || loadingRequests) return;
@@ -248,12 +296,31 @@ export function BuyerPanel() {
     setError('');
     setFeedback('');
     try {
+      if (paymentProvider === 'iyzico') {
+        const init = await apiFetch<IyzicoInitializeResponse>(
+          `/api/license-requests/${payModalReq.id}/payments/iyzico/initialize`,
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              idempotency_key: generateIdempotencyKey(payModalReq.id),
+            }),
+          }
+        );
+        if (init.payment_page_url && isIyzicoPaymentPage(init.payment_page_url)) {
+          // Kart bilgisi iyzico'nun sayfasına girilir; bizim sunucumuza hiç gelmez (FR-4.7.5)
+          window.location.assign(init.payment_page_url);
+          return;
+        }
+        setError(init.error_message || 'Ödeme sayfası açılamadı. Lütfen tekrar deneyin.');
+        await loadRequests();
+        return;
+      }
+
       const res = await apiFetch<PaymentAttemptResponse>(
         `/api/license-requests/${payModalReq.id}/pay`,
         {
           method: 'POST',
           body: JSON.stringify({
-            provider: 'internal_simulation',
             idempotency_key: generateIdempotencyKey(payModalReq.id),
             simulation_scenario: payScenario,
           }),
@@ -568,7 +635,9 @@ export function BuyerPanel() {
                                 setError('');
                               }}
                             >
-                              Ödeme Yap
+                              {paymentProvider === 'iyzico'
+                                ? 'Lisans bedelini öde'
+                                : 'Ödeme Yap'}
                             </button>
                           )}
                           {req.license && (
@@ -905,19 +974,34 @@ export function BuyerPanel() {
       {payModalReq && (
         <div className="modal-backdrop" role="dialog" aria-modal="true">
           <div className="modal-card">
-            <h2>Ödeme Simülasyonu</h2>
+            <h2>
+              {paymentProvider === 'iyzico'
+                ? 'Lisans Bedelini Öde (iyzico test sayfası)'
+                : 'Ödeme Simülasyonu'}
+            </h2>
             <p className="muted-text" style={{ marginBottom: '0.75rem' }}>
               {payModalReq.work_title} — Ödenecek Tutar:{' '}
               <strong>
                 {formatMoney(payModalReq.fee_amount, payModalReq.currency)}
               </strong>
             </p>
-            <div className="info-box">
-              <strong>Güvenlik Notu:</strong> Pilot ortamında kart bilgisi
-              alınmaz ve saklanmaz. Ödeme başarılı olduğunda %15 platform
-              komisyonu ve %85 hak sahibi payları tek ACID işlemde kaydedilir.
-            </div>
+            {paymentProvider === 'iyzico' ? (
+              // NFR-EMN-5: test ortamı açıkça belirtilir; kart bilgisi yalnızca iyzico'ya girilir
+              <div className="info-box">
+                <strong>Test ortamı: gerçek para çekilmez.</strong> Kart
+                bilgisi yalnızca iyzico'nun sayfasına girilir, bizde
+                saklanmaz. Test kartı: 5528 7900 0000 0008, son kullanma
+                ileri bir tarih, CVC 123, 3D Secure şifresi 283126.
+              </div>
+            ) : (
+              <div className="info-box">
+                <strong>Güvenlik Notu:</strong> Pilot ortamında kart bilgisi
+                alınmaz ve saklanmaz. Ödeme başarılı olduğunda %15 platform
+                komisyonu ve %85 hak sahibi payları tek ACID işlemde kaydedilir.
+              </div>
+            )}
             <form onSubmit={handlePay}>
+              {paymentProvider === 'simulasyon' && (
               <div className="form-group">
                 <label htmlFor="pay-scenario">Simülasyon Senaryosu</label>
                 <select
@@ -934,13 +1018,18 @@ export function BuyerPanel() {
                   <option value="provider_error">Ödeme Sağlayıcı Hatası</option>
                 </select>
               </div>
+              )}
               <div className="action-group">
                 <button
                   type="submit"
                   className="btn-success"
                   disabled={paying}
                 >
-                  {paying ? 'İşleniyor...' : 'Ödemeyi Tamamla'}
+                  {paying
+                    ? 'İşleniyor...'
+                    : paymentProvider === 'iyzico'
+                      ? "iyzico'da Öde"
+                      : 'Ödemeyi Tamamla'}
                 </button>
                 <button
                   type="button"
