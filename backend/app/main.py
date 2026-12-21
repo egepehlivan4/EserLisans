@@ -18,6 +18,10 @@ from app.database import get_db
 from app.routers import admin, auth, licensing, payments_iyzico, reports, works
 
 logging.basicConfig(level=logging.INFO)  # e-posta bildirimleri geliştirme ortamında terminale yazılır
+# HTTP kütüphanelerinin ayıklama günlükleri istek ayrıntısı yazar; iyzico Authorization başlığı (base64
+# API anahtarı) hiçbir günlük seviyesinde çıkmasın diye kök seviye ne olursa olsun WARNING'e sabitlenir.
+for _http_logger in ("httpx", "httpcore"):
+    logging.getLogger(_http_logger).setLevel(logging.WARNING)
 
 OPENAPI_TAGS = [
     {

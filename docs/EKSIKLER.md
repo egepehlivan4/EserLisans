@@ -151,8 +151,9 @@ Bilinen sınırlar ve açık maddeler:
   kanıtı olarak bağlaması kendi token'ımızla yaptığımız kimliği doğrulanmış sorgudur. Ödenmiş token canlıda
   süre dolduktan sonra (≈39 dk) ve ret-sonra-başarıda imzalı SUCCESS döndürdü; geri dönüş gelmişse 5122 kanıt
   sayılmaz. Doğrulanmamış: ≈24 saat sonra ödenmiş token'ın yanıtı (günlük görevin sorduğu yaş).
-- **Açık (BHR r4, MINOR):** betik, doğrulanamamış SUCCESS'te `basarisiz`ı `--iade-edildi` olmadan yazabiliyor;
-  iyzico "ödeme yok" derken `basarili`yı reddetmiyor, doğrulanmamış SUCCESS'te paymentId'yi ve fraudStatus -1'i
+- **Kapandı (BHR r4, MINOR):** betik, iyzico SUCCESS diyip imzası doğrulanamıyorsa `basarisiz`ı yalnızca
+  `--iade-edildi` ile yazar (d16b839, test `test_betik_imzasi_dogrulanamayan_basarida_iadesiz_basarisiz_yazmaz`).
+- **Açık (BHR r4, MINOR):** betik iyzico "ödeme yok" derken `basarili`yı reddetmiyor, doğrulanmamış SUCCESS'te paymentId'yi ve fraudStatus -1'i
   denetlemiyor; iyzico sorgu sonucunu operatöre göstermiyor. `callback_received_at` settle hata verirse
   kayboluyor. Süresi dolmuş talepte incelemede olmayan bekleyen ödeme için de "e-postayla bildirilecek" notu
   çıkıyor (o durumda e-posta gitmiyor). NIT: model → router tembel içe aktarımı; kayıp geri dönüşün "öde"de
