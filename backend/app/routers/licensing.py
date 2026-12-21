@@ -560,6 +560,36 @@ def accept_license_contract(
 IYZICO_ODEME_MESAJI = "Bu ortamda lisans bedeli iyzico test ödeme sayfasından ödenir."
 
 
+def payable_breakdown(license_req: LicenseRequest) -> RevenueBreakdown:
+    """Ödeme öncesi ortak kontroller (simülasyon /pay ve iyzico başlatma): talep "Ödeme Bekleniyor"
+    olmalı (UC-12 A3), bedel 0'dan büyük olmalı ve pay dağılımı hesaplanabilmeli. Pay dağılımı
+    karttan çekmeden önce hesaplanır: yapılandırma bozuksa (örn. yazar payları toplamı %100 değil)
+    kart hiç çekilmez."""
+    if license_req.status != RequestStatus.AWAITING_PAYMENT:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Bu talep ödeme beklemiyor.")
+    amount = license_req.terms.fee_amount
+    if amount <= Decimal("0"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Ücretsiz lisanslar için ödeme işlemi yapılmaz.",
+        )
+    try:
+        return calculate_revenue_shares(
+            total_amount=amount,
+            author_share_pct=license_req.terms.author_share_pct,
+            publisher_share_pct=license_req.terms.publisher_share_pct,
+            author_splits=[
+                (link.author_id, link.split_percent) for link in license_req.work.author_links
+            ],
+        )
+    except ValueError:
+        logger.error("Gelir payı hesaplanamadı: talep %s", license_req.id)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Eserin pay dağılımı geçersiz olduğu için ödeme alınamıyor. Yayınevi ile iletişime geçin.",
+        )
+
+
 def record_payment_failure(
     db: Session,
     *,
@@ -702,34 +732,8 @@ def pay_license_request(
             idempotent_replay=True,
         )
 
-    if license_req.status != RequestStatus.AWAITING_PAYMENT:
-        # UC-12 A3
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Bu talep ödeme beklemiyor.")
-
+    breakdown = payable_breakdown(license_req)
     amount = license_req.terms.fee_amount
-    if amount <= Decimal("0"):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Ücretsiz lisanslar için ödeme işlemi yapılmaz.",
-        )
-
-    # Pay dağılımı karttan çekmeden önce hesaplanır: yapılandırma bozuksa (örn. yazar payları
-    # toplamı %100 değil) kart hiç çekilmez.
-    try:
-        breakdown = calculate_revenue_shares(
-            total_amount=amount,
-            author_share_pct=license_req.terms.author_share_pct,
-            publisher_share_pct=license_req.terms.publisher_share_pct,
-            author_splits=[
-                (link.author_id, link.split_percent) for link in license_req.work.author_links
-            ],
-        )
-    except ValueError:
-        logger.error("Gelir payı hesaplanamadı: talep %s", license_req.id)
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Eserin pay dağılımı geçersiz olduğu için ödeme alınamıyor. Yayınevi ile iletişime geçin.",
-        )
 
     adapter = get_payment_adapter()
     charge_result = adapter.charge(
