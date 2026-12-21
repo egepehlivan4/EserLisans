@@ -144,12 +144,16 @@ def _verification_problems(resp: dict, payment: Payment, license_req: LicenseReq
 
 def send_payment_failed_email(license_req: LicenseRequest, *, detail: str, in_review: bool) -> None:
     """İncelemedeki ya da elle sonuçlandırılan ödeme başarısız: alıcıya "e-postayla bildirilecek" sözü
-    (Tablo 35 dışı, EKSIKLER 0.7). Yeniden deneme yalnızca talep hâlâ ödeme bekliyorsa önerilir."""
-    retry = (
-        "Taleplerim'den yeniden ödeme yapabilirsiniz."
-        if license_req.status == RequestStatus.AWAITING_PAYMENT
-        else "Lisans almak için yeni talep açabilirsiniz."
-    )
+    (Tablo 35 dışı, EKSIKLER 0.7). Yalnızca talep hâlâ ödeme bekliyorsa gönderilir: talep Aktif (başka bir
+    ödemeyle) ya da sonuçlanmışsa "ödemeniz alınamadı" yanıltıcıdır; o zaman yalnızca denetim kaydı kalır
+    (çağıran yazar)."""
+    if license_req.status != RequestStatus.AWAITING_PAYMENT:
+        logger.info(
+            "Başarısız ödeme e-postası gönderilmedi: talep %s ödeme beklemiyor (%s).",
+            license_req.id, license_req.status.value,
+        )
+        return
+    retry = "Taleplerim'den yeniden ödeme yapabilirsiniz."
     send_transactional_email(
         to_email=license_req.licensee_user.email,
         subject=f"Ödemeniz alınamadı: {license_req.work.title}",
