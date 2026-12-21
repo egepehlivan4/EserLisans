@@ -50,7 +50,8 @@ class SonuclandirmaHatasi(Exception):
 def _ask_iyzico(payment: Payment, license_req) -> dict:
     """iyzico'nun güncel görüşü (denetim kaydına da yazılır). Ulaşılamazsa betik durur."""
     if not payment.provider_token:
-        return {"dogrulanmis_basari": False, "status": None, "paymentStatus": None, "paymentId": None}
+        return {"dogrulanmis_basari": False, "basari_gorunuyor": False, "status": None, "paymentStatus": None,
+                "paymentId": None}
     client = payments_iyzico.make_client()
     try:
         resp = client.retrieve(payment.provider_token, payments_iyzico._conversation_id(payment))
@@ -60,6 +61,8 @@ def _ask_iyzico(payment: Payment, license_req) -> dict:
     verified = success and not payments_iyzico._verification_problems(resp, payment, license_req, client.secret_key)
     return {
         "dogrulanmis_basari": verified,
+        # İmzası/alanları doğrulanamasa da iyzico SUCCESS diyorsa para çekilmiş olabilir
+        "basari_gorunuyor": success,
         "status": resp.get("status"),
         "paymentStatus": resp.get("paymentStatus"),
         "errorCode": resp.get("errorCode"),
@@ -99,6 +102,12 @@ def resolve_payment(
             "Ödeme sayfası hâlâ ödenebilir (token süresi dolmadı); otomatik sonuçlanmasını bekleyin."
         )
     iyzico_view = _ask_iyzico(payment, license_req)
+    if iyzico_view["basari_gorunuyor"] and not iyzico_view["dogrulanmis_basari"]:
+        if sonuc == "basarisiz" and not iade_edildi:
+            raise SonuclandirmaHatasi(
+                "iyzico bu ödemeyi BAŞARILI gösteriyor (imzası doğrulanamadı); para çekilmiş olabilir. Önce iyzico "
+                "panelinden kontrol edip tutarı iade edin, sonra --iade-edildi ile yeniden çalıştırın."
+            )
     if iyzico_view["dogrulanmis_basari"]:
         if sonuc == "basarisiz" and not iade_edildi:
             raise SonuclandirmaHatasi(

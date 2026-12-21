@@ -17,6 +17,7 @@ import time
 from typing import Any
 
 import httpx
+from pydantic import SecretStr
 
 logger = logging.getLogger("eserlisans.iyzico")
 
@@ -60,18 +61,28 @@ def fmt_price(value: Decimal) -> str:
     return text
 
 
-def _hmac_hex(secret_key: str, data: str) -> str:
-    return hmac.new(secret_key.encode("utf-8"), data.encode("utf-8"), hashlib.sha256).hexdigest()
+# Anahtarlar SecretStr olarak taşınır: repr/str "**********" verir, böylece pytest'in assert
+# ayrıntısı, hata mesajları ve günlükler anahtarı yazdıramaz. Açık değer yalnızca HMAC ve yetki
+# başlığı hesaplanırken, bu modülün içinde okunur (_reveal).
+Secret = str | SecretStr
 
 
-def auth_header(api_key: str, secret_key: str, uri_path: str, body: str, random_key: str) -> str:
+def _reveal(value: Secret) -> str:
+    return value.get_secret_value() if isinstance(value, SecretStr) else value
+
+
+def _hmac_hex(secret_key: Secret, data: str) -> str:
+    return hmac.new(_reveal(secret_key).encode("utf-8"), data.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def auth_header(api_key: Secret, secret_key: Secret, uri_path: str, body: str, random_key: str) -> str:
     """IYZWSv2: base64("apiKey:..&randomKey:..&signature:" + HMAC-SHA256(randomKey + yol + gövde))."""
     signature = _hmac_hex(secret_key, random_key + uri_path + body)
-    raw = f"apiKey:{api_key}&randomKey:{random_key}&signature:{signature}"
+    raw = f"apiKey:{_reveal(api_key)}&randomKey:{random_key}&signature:{signature}"
     return "IYZWSv2 " + base64.b64encode(raw.encode("utf-8")).decode("ascii")
 
 
-def verify_signature(secret_key: str, fields: list[str], signature: str | None) -> bool:
+def verify_signature(secret_key: Secret, fields: list[str], signature: str | None) -> bool:
     """Yanıt imzası: HMAC-SHA256(gizli anahtar, alanların ':' ile birleşimi), hex; sabit zamanlı karşılaştırma."""
     if not signature:
         return False
@@ -87,14 +98,14 @@ def _as_str(value: Any) -> str:
     return str(value)
 
 
-def initialize_signature_ok(secret_key: str, resp: dict[str, Any]) -> bool:
+def initialize_signature_ok(secret_key: Secret, resp: dict[str, Any]) -> bool:
     """Initialize yanıtı imzası: conversationId:token."""
     return verify_signature(
         secret_key, [_as_str(resp.get("conversationId")), _as_str(resp.get("token"))], resp.get("signature")
     )
 
 
-def retrieve_signature_ok(secret_key: str, resp: dict[str, Any]) -> bool:
+def retrieve_signature_ok(secret_key: Secret, resp: dict[str, Any]) -> bool:
     """Retrieve yanıtı imzası:
     paymentStatus:paymentId:currency:basketId:conversationId:paidPrice:price:token (fiyatlar sıfırsız)."""
     keys = ("paymentStatus", "paymentId", "currency", "basketId", "conversationId", "paidPrice", "price", "token")
@@ -139,15 +150,19 @@ def build_initialize_payload(
 
 
 class IyzicoClient:
-    def __init__(self, api_key: str, secret_key: str, *, transport: httpx.BaseTransport | None = None) -> None:
-        if not api_key or not secret_key:
+    def __init__(self, api_key: Secret, secret_key: Secret, *, transport: httpx.BaseTransport | None = None) -> None:
+        if not _reveal(api_key) or not _reveal(secret_key):
             raise ValueError("iyzico API anahtarı ve gizli anahtarı tanımlı değil.")
-        self._api_key = api_key
-        self._secret_key = secret_key
+        self._api_key = SecretStr(_reveal(api_key))
+        self._secret_key = SecretStr(_reveal(secret_key))
         self._transport = transport  # testlerde httpx.MockTransport
 
+    def __repr__(self) -> str:
+        return "IyzicoClient(api_key=**********, secret_key=**********)"
+
     @property
-    def secret_key(self) -> str:
+    def secret_key(self) -> SecretStr:
+        """Maskeli; imza yardımcıları kabul eder, yazdırılınca "**********" görünür."""
         return self._secret_key
 
     def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
