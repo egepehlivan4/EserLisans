@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useSearchParams } from 'react-router';
 import { DashboardLayout } from '../components/DashboardLayout';
 import { AuditLogSection } from '../components/AuditLogSection';
 import { apiFetch } from '../api/client';
@@ -115,6 +116,22 @@ export function BuyerPanel() {
   useEffect(() => {
     loadCatalog();
   }, [loadCatalog]);
+
+  // "Talep onaylandı" e-postasındaki bağlantı: /buyer?sozlesme=<talep no> (Tablo 35)
+  const [searchParams, setSearchParams] = useSearchParams();
+  useEffect(() => {
+    const target = searchParams.get('sozlesme');
+    if (!target || loadingRequests) return;
+    const req = requests.find((r) => String(r.id) === target);
+    setActiveTab('requests');
+    if (req?.status === 'approved') {
+      setContractModalReq(req);
+      setContractChecked(false);
+    } else if (req) {
+      setFeedback(`Talep #${req.id} artık sözleşme onayı beklemiyor.`);
+    }
+    setSearchParams({}, { replace: true });
+  }, [searchParams, setSearchParams, requests, loadingRequests]);
 
   useEffect(() => {
     loadRequests();

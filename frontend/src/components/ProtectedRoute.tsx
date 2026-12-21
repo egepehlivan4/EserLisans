@@ -1,4 +1,4 @@
-import { Navigate } from 'react-router';
+import { Navigate, useLocation } from 'react-router';
 import type { ReactNode } from 'react';
 import { useAuth } from '../context/AuthContext';
 import type { UserRole } from '../types';
@@ -23,6 +23,7 @@ export function getHomeRouteByRole(role: UserRole): string {
 
 export function ProtectedRoute({ allowedRoles, children }: ProtectedRouteProps) {
   const { user, loading } = useAuth();
+  const location = useLocation();
 
   if (loading) {
     return (
@@ -33,7 +34,10 @@ export function ProtectedRoute({ allowedRoles, children }: ProtectedRouteProps) 
   }
 
   if (!user) {
-    return <Navigate to="/login" replace />;
+    // E-postadaki bağlantı (ör. /buyer?sozlesme=12) girişten sonra korunur
+    return (
+      <Navigate to="/login" replace state={{ from: location.pathname + location.search }} />
+    );
   }
 
   if (!allowedRoles.includes(user.role)) {
