@@ -4,11 +4,12 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
+from app.core.metin import TekSatirMetin
 from app.models.enums import OrganizationType, UserRole
 
 
 class OrganizationCreate(BaseModel):
-    name: str = Field(min_length=2, max_length=200)
+    name: TekSatirMetin = Field(min_length=2, max_length=200)
     tax_or_mersis_no: str = Field(min_length=10, max_length=20)
     corporate_email: EmailStr
 
@@ -27,8 +28,8 @@ class OrganizationResponse(BaseModel):
 class RegisterRequest(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
-    first_name: str = Field(min_length=1, max_length=100)
-    last_name: str = Field(min_length=1, max_length=100)
+    first_name: TekSatirMetin = Field(min_length=1, max_length=100)
+    last_name: TekSatirMetin = Field(min_length=1, max_length=100)
     role: Literal[UserRole.PUBLISHER_STAFF, UserRole.AUTHOR, UserRole.LICENSEE]
     privacy_notice_accepted: bool
     pilot_consent_accepted: bool = False
