@@ -117,6 +117,25 @@ def test_iyzico_secilip_anahtar_yoksa_ayarlar_hata_verir():
     assert ok.odeme_saglayici == "simulasyon"
 
 
+# --- Uç nokta davranışı ------------------------------------------------------------------------
+def test_iyzico_modunda_eszamanli_pay_409_ve_kayit_olusmaz(client, db_session, approved_publisher_user, monkeypatch):
+    """ODEME_SAGLAYICI=iyzico iken simülasyon /pay kapalıdır; ödeme kaydı açılmaz, durum değişmez."""
+    from sqlalchemy import func, select
+
+    from app.config import ayarlar
+    from app.models.payments import Payment
+    from tests.test_revenue_and_licensing import _approved_paid_request
+
+    req_id, lic_h, _ = _approved_paid_request(client, db_session, approved_publisher_user, monkeypatch, "9780262033848")
+    monkeypatch.setattr(ayarlar(), "odeme_saglayici", "iyzico")
+    r = client.post(f"/api/license-requests/{req_id}/pay", headers=lic_h,
+                    json={"idempotency_key": "iyzico-modu-0001", "simulation_scenario": "success"})
+    assert r.status_code == 409
+    assert r.json()["detail"] == "Bu ortamda lisans bedeli iyzico test ödeme sayfasından ödenir."
+    assert db_session.scalar(select(func.count(Payment.id))) == 0
+    assert client.get(f"/api/license-requests/{req_id}", headers=lic_h).json()["status"] == "awaiting_payment"
+
+
 # --- Canlı sandbox (pytest -m iyzico) ----------------------------------------------------------
 ROOT_ENV = Path(__file__).resolve().parents[2] / ".env"
 

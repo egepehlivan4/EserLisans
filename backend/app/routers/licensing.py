@@ -22,6 +22,7 @@ from app.models.enums import (
     ApprovalParty,
     IntendedUse,
     PaymentFailureReason,
+    PaymentProvider,
     PaymentStatus,
     PermissionLevel,
     RecipientType,
@@ -556,6 +557,8 @@ def accept_license_contract(
     assert loaded is not None
     return _serialize_request(loaded)
 
+IYZICO_ODEME_MESAJI = "Bu ortamda lisans bedeli iyzico test ödeme sayfasından ödenir."
+
 
 def record_payment_failure(
     db: Session,
@@ -676,6 +679,8 @@ def pay_license_request(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lisans talebi bulunamadı.")
     if license_req.licensee_user_id != licensee_user.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=REQUEST_NOT_FOUND)
+    if ayarlar().odeme_saglayici != "simulasyon":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=IYZICO_ODEME_MESAJI)
 
     # BFR-24: İdempotency kontrolü — aynı anahtarla gelen ikinci istek tekrar işlenmez
     existing_payment = db.scalar(
@@ -726,7 +731,7 @@ def pay_license_request(
             detail="Eserin pay dağılımı geçersiz olduğu için ödeme alınamıyor. Yayınevi ile iletişime geçin.",
         )
 
-    adapter = get_payment_adapter(payload.provider)
+    adapter = get_payment_adapter()
     charge_result = adapter.charge(
         request_id=license_req.id,
         amount=amount,
@@ -739,7 +744,7 @@ def pay_license_request(
         request_id=license_req.id,
         amount=amount,
         currency=license_req.terms.currency,
-        provider=payload.provider,
+        provider=PaymentProvider.INTERNAL_SIMULATION,
         provider_reference=charge_result.provider_reference,
         idempotency_key=payload.idempotency_key,
     )
