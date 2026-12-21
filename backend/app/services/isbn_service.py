@@ -9,6 +9,7 @@ import httpx
 from sqlalchemy.orm import Session
 
 from app.config import ayarlar
+from app.core.metin import kontrol_karakterlerini_temizle
 from app.models.catalog import IsbnCatalog
 from app.models.enums import CatalogSource, WorkMetadataSource
 
@@ -90,6 +91,11 @@ def _extract_year(date_text: str | None) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def _tek_satir(value: object) -> str:
+    """Dış servisten gelen künye metnindeki kontrol karakterlerini temizler (BULGU-2)."""
+    return kontrol_karakterlerini_temizle(str(value))
+
+
 def _fetch_google_books(isbn: str) -> dict[str, Any] | None:
     url = f"https://www.googleapis.com/books/v1/volumes?q=isbn:{isbn}"
     try:
@@ -110,9 +116,9 @@ def _fetch_google_books(isbn: str) -> dict[str, Any] | None:
     authors = info.get("authors") or []
     categories = info.get("categories") or []
     return {
-        "title": str(title)[:300],
-        "authors_text": ", ".join(str(a) for a in authors)[:500] if authors else None,
-        "publisher_name": str(info["publisher"])[:200] if info.get("publisher") else None,
+        "title": _tek_satir(title)[:300],
+        "authors_text": ", ".join(_tek_satir(a) for a in authors)[:500] if authors else None,
+        "publisher_name": _tek_satir(info["publisher"])[:200] if info.get("publisher") else None,
         "publication_year": _extract_year(info.get("publishedDate")),
         "language_code": str(info.get("language") or "tr")[:10],
         "category": str(categories[0])[:100] if categories else None,
@@ -137,9 +143,9 @@ def _fetch_open_library(isbn: str) -> dict[str, Any] | None:
     publishers = [p.get("name") for p in (book.get("publishers") or []) if p.get("name")]
     subjects = [s.get("name") for s in (book.get("subjects") or []) if s.get("name")]
     return {
-        "title": str(book["title"])[:300],
-        "authors_text": ", ".join(authors)[:500] if authors else None,
-        "publisher_name": publishers[0][:200] if publishers else None,
+        "title": _tek_satir(book["title"])[:300],
+        "authors_text": ", ".join(_tek_satir(a) for a in authors)[:500] if authors else None,
+        "publisher_name": _tek_satir(publishers[0])[:200] if publishers else None,
         "publication_year": _extract_year(book.get("publish_date")),
         "language_code": "tr",
         "category": subjects[0][:100] if subjects else None,
