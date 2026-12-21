@@ -1,8 +1,9 @@
 """Uygulama ayarları. Değerler ortam değişkenlerinden veya .env dosyasından okunur."""
 from decimal import Decimal
 from functools import lru_cache
+from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -32,8 +33,21 @@ class Ayarlar(BaseSettings):
     # Davet bağlantılarında kullanılan ön yüz adresi
     uygulama_adresi: str = "http://localhost:5173"
 
+    # Ödeme sağlayıcısı: varsayılan dahili simülasyon. "iyzico" yalnızca iyzico SANDBOX'ı açar
+    # (taban adres koddadır, canlıya çevrilemez). Anahtarlar yalnızca .env / ortam değişkeninden okunur.
+    odeme_saglayici: Literal["simulasyon", "iyzico"] = "simulasyon"
+    iyzico_api_anahtari: str = ""
+    iyzico_gizli_anahtar: str = ""
+
     # Dış ISBN servisleri (Google Books, Open Library). Testlerde ve çevrimdışı çalışırken kapatılabilir.
     dis_isbn_servisleri: bool = True
+
+    @model_validator(mode="after")
+    def _iyzico_anahtarlari(self) -> "Ayarlar":
+        # Fail fast: iyzico seçilip anahtar girilmemişse uygulama hiç açılmaz
+        if self.odeme_saglayici == "iyzico" and not (self.iyzico_api_anahtari and self.iyzico_gizli_anahtar):
+            raise ValueError("ODEME_SAGLAYICI=iyzico için IYZICO_API_ANAHTARI ve IYZICO_GIZLI_ANAHTAR gerekli.")
+        return self
 
 
 @lru_cache
