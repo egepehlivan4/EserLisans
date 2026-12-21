@@ -7,7 +7,7 @@ import logging
 import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from sqlalchemy import select
+from sqlalchemy import exists, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -709,9 +709,6 @@ def pay_license_request(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lisans talebi bulunamadı.")
     if license_req.licensee_user_id != licensee_user.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=REQUEST_NOT_FOUND)
-    if ayarlar().odeme_saglayici != "simulasyon":
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=IYZICO_ODEME_MESAJI)
-
     # BFR-24: İdempotency kontrolü — aynı anahtarla gelen ikinci istek tekrar işlenmez
     existing_payment = db.scalar(
         select(Payment)
@@ -731,6 +728,8 @@ def pay_license_request(
             license=LicenseResponse.model_validate(license_req.license) if license_req.license else None,
             idempotent_replay=True,
         )
+    if ayarlar().odeme_saglayici != "simulasyon":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=IYZICO_ODEME_MESAJI)
 
     breakdown = payable_breakdown(license_req)
     amount = license_req.terms.fee_amount
@@ -868,7 +867,8 @@ def process_license_expirations(
     1. Bitiş tarihi geçmiş aktif lisansları "Süresi Doldu" yapar ve alıcıya bildirir.
     2. Sözleşme kabulünden 7 gün geçmiş "Ödeme Bekleniyor" talepleri "Süresi Doldu" yapar (BR-12).
     3. Bitişine 30 gün kalan aktif lisanslar için alıcıya bir kez hatırlatma gönderir.
-    Tek veritabanı işleminde yazar; e-postalar commit sonrasında gönderilir.
+    Önce bekleyen iyzico ödemeleri her biri kendi işleminde sonuçlandırılır; 1-3 tek veritabanı
+    işleminde yazılır; e-postalar commit sonrasında gönderilir.
     """
     now = now or datetime.now(timezone.utc)
     # Ödeme zaman aşımından ÖNCE: geri dönüşü kaybolmuş iyzico ödemeleri sonuçlandırılır; aksi hâlde
@@ -940,6 +940,9 @@ def process_license_expirations(
             LicenseRequest.status == RequestStatus.AWAITING_PAYMENT,
             LicenseRequest.contract_accepted_at.is_not(None),
             LicenseRequest.contract_accepted_at < payment_deadline,
+            # Sonucu henüz doğrulanamamış iyzico ödemesi olan talep süresi dolmuş sayılmaz: para
+            # çekilmiş olabilir. Ödeme sonuçlanınca (başlatmada ya da sonraki gün) kural uygulanır.
+            ~exists().where(Payment.request_id == LicenseRequest.id, Payment.status == PaymentStatus.PENDING),
         )
         .options(selectinload(LicenseRequest.licensee_user), selectinload(LicenseRequest.work))
         .with_for_update(of=LicenseRequest)

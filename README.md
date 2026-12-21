@@ -119,11 +119,14 @@ iyzico **sandbox** Checkout Form'unu denemek için:
 
 - **Kart bilgisi sunucumuza hiç gelmez** (FR-4.7.5): alıcı iyzico'nun sayfasına yönlendirilir; dönüşte
   tarayıcı yalnızca bir `token` gönderir ve sonuç iyzico'dan sorgulanıp imza, tutar ve talep numarasıyla
-  doğrulanır. İkinci geri dönüş yeni ödeme açmaz; geri dönüşü kaybolan ödeme bir sonraki denemede ya da
-  günlük görevde sonuçlandırılır.
+  doğrulanır (ret sonucu da imza ve ödeme numarasıyla). İkinci geri dönüş yeni ödeme açmaz; sayfayı
+  kapatıp yeniden "öde" diyen alıcı aynı iyzico sayfasına döner. Kesin olmayan sonuç (ödenmemiş ama hâlâ
+  ödenebilir token, 3DS sürmekte, doğrulanamayan yanıt, iyzico'ya ulaşılamaması) "başarısız" yazılmaz:
+  ödeme beklemede kalır, başlatmada ve günlük görevde yeniden sorulur, token süresi (35 dk) dolunca
+  ödenmemişse başarısız kapatılır. Bekleyen ödemesi olan talep 7 gün kuralıyla "Süresi Doldu" yapılmaz.
 - **Alıcı bilgileri sabittir, yalnızca sandbox içindir** (NFR-KVKK-3): iyzico'ya ad "Sandbox Alici",
   `email@email.com`, TCKN `74300864791`, telefon `+905350000000` ve iyzico'nun örnek adresi gider; kullanıcıdan
-  TCKN, adres ya da telefon alınmaz, yalnızca iç kimlik (`EL-U<kullanıcı no>`) gönderilir. Canlı ortam bu
+  TCKN, adres ya da telefon alınmaz, kullanıcıya bağlanamayan ödeme başına bir kimlik (`EL-ODEME-<ödeme no>`) gönderilir. Canlı ortam bu
   değerlerle çalışmaz (`app/services/iyzico_client.py`, `SANDBOX_ALICI`).
 - **Test kartları:** başarılı `5528 7900 0000 0008`; yetersiz bakiye `4111 1111 1111 1129`; şüpheli işlem
   `4121 1111 1111 1119`; geçersiz CVC `4124 1111 1111 1116`. Son kullanma ileri bir tarih, 3D Secure şifresi `283126`.
@@ -131,8 +134,9 @@ iyzico **sandbox** Checkout Form'unu denemek için:
   alıcının tarayıcısından gelir; bu yüzden yerelde tünel gerekmez. `https://localhost` sertifikasını tarayıcıda
   önce kabul edin. Canlıya geçiş herkese açık HTTPS adresi, iyzico webhook'u ve canlı alıcı bilgisi ister;
   bu sürümün kapsamında değildir.
-- Ödeme alındığı hâlde talep bu arada "Süresi Doldu" olduysa lisans açılmaz; günlükte
-  `MANUEL İADE GEREKİR` yazar (iade uç noktası kapsam dışı).
+- Ödeme alındığı hâlde lisans açılamıyorsa (talep bu arada "Süresi Doldu" olduysa) ya da başarı yanıtı
+  doğrulanamıyorsa ödeme beklemede kalır; günlükte `MANUEL İADE GEREKİR` / `ELLE İNCELEYİN` yazar ve
+  `payment.verification_failed` denetim kaydı düşer (iade uç noktası kapsam dışı).
 
 ## Çalışma düzeni
 
