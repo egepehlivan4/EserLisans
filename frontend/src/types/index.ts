@@ -261,6 +261,17 @@ export interface PaymentAttemptResponse {
   error_message: string | null;
 }
 
+// iyzico sandbox Checkout Form: kart bilgisi iyzico'nun sayfasına girilir (FR-4.7.5)
+export interface IyzicoInitializeResponse extends PaymentAttemptResponse {
+  payment_page_url: string | null;
+}
+
+export type PaymentProviderSetting = 'simulasyon' | 'iyzico';
+
+export interface PaymentConfig {
+  saglayici: PaymentProviderSetting;
+}
+
 export interface LicenseRequest {
   id: number;
   work_id: number;
