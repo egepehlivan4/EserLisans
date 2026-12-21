@@ -114,6 +114,7 @@ class PaymentResponse(BaseModel):
     idempotency_key: str
     completed_at: datetime | None = None
     review_flagged_at: datetime | None = None  # iyzico: ödeme incelemede
+    page_resumable: bool = False  # iyzico: aynı ödeme sayfasına dönülebilir
     created_at: datetime
     revenue_shares: list[RevenueShareResponse] = []
 

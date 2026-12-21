@@ -23,7 +23,7 @@ from app.api.deps import get_current_user, require_roles
 from app.config import ayarlar
 from app.core.audit import get_client_ip, record_audit
 from app.database import get_db
-from app.models.enums import PaymentFailureReason, PaymentProvider, PaymentStatus, UserRole
+from app.models.enums import PaymentFailureReason, PaymentProvider, PaymentStatus, RequestStatus, UserRole
 from app.models.identity import User
 from app.models.licensing import LicenseRequest
 from app.models.payments import Payment
@@ -139,15 +139,22 @@ def _verification_problems(resp: dict, payment: Payment, license_req: LicenseReq
     return problems
 
 
-def send_payment_failed_email(license_req: LicenseRequest, reason: PaymentFailureReason) -> None:
-    """İncelemedeki ödeme başarısız sonuçlandı: alıcıya söz verilen e-posta."""
+def send_payment_failed_email(license_req: LicenseRequest, *, detail: str, in_review: bool) -> None:
+    """İncelemedeki ya da elle sonuçlandırılan ödeme başarısız: alıcıya "e-postayla bildirilecek" sözü
+    (Tablo 35 dışı, EKSIKLER 0.7). Yeniden deneme yalnızca talep hâlâ ödeme bekliyorsa önerilir."""
+    retry = (
+        "Taleplerim'den yeniden ödeme yapabilirsiniz."
+        if license_req.status == RequestStatus.AWAITING_PAYMENT
+        else "Lisans almak için yeni talep açabilirsiniz."
+    )
     send_transactional_email(
         to_email=license_req.licensee_user.email,
         subject=f"Ödemeniz alınamadı: {license_req.work.title}",
         body=(
-            f"'{license_req.work.title}' eseri için incelemedeki ödemeniz başarısız sonuçlandı. "
-            f"{FAILURE_MESSAGES[reason]}\n"
-            f"Kartınızdan tutar çekildiyse iade edilir. Taleplerim: {ayarlar().uygulama_adresi}/buyer"
+            f"'{license_req.work.title}' eseri için {'incelemedeki ' if in_review else ''}ödemeniz "
+            f"başarısız sonuçlandı. {detail}\n"
+            f"Kartınızdan tutar çekildiyse iade edilir. {retry}\n"
+            f"Taleplerim: {ayarlar().uygulama_adresi}/buyer"
         ),
     )
 
@@ -163,7 +170,7 @@ def _fail(
     )
     db.commit()
     if was_in_review:
-        send_payment_failed_email(payment.request, reason)
+        send_payment_failed_email(payment.request, detail=FAILURE_MESSAGES[reason], in_review=True)
     return SettleOutcome("basarisiz", reason)
 
 
@@ -199,7 +206,14 @@ def _hold(
 
 
 def _no_payment_evidence(resp: dict, payment: Payment, license_req: LicenseRequest) -> bool:
-    """Süresi dolmuş token için ödeme alınmadığına dair olumlu kanıt (yukarıdaki canlı gözleme göre)."""
+    """Süresi dolmuş token için ödeme alınmadığına dair olumlu kanıt (yukarıdaki canlı gözleme göre).
+
+    Bağlama: retrieve isteği bizim sakladığımız token ile, kimliği doğrulanmış olarak gönderilir; 5122
+    o token'a verilen cevaptır (yanıtta token yok, conversationId yalnızca gönderdiğimizin yankısıdır,
+    tutarlılık için denetlenir). FAILURE yanıtında ayrıca token ve basketId bu ödemeye ait olmalı.
+    Geri dönüş geldiyse (iyzico yalnızca tamamlanan ödemede geri gönderir) ret kanıt sayılmaz."""
+    if payment.callback_received_at is not None:
+        return False
     if resp.get("status") != "failure" or resp.get("conversationId") != _conversation_id(payment):
         return False
     if str(resp.get("errorCode") or "") in NO_PAYMENT_ERROR_CODES:
@@ -385,6 +399,9 @@ def initialize_iyzico_payment(
     ).all():
         outcome = settle_pending_payment(db, license_req, pending, client, ip=ip)
         license_req, pending = _locked_request_and_payment(db, pending.id, license_req.id)
+        if outcome.kind == "basarili":
+            # Geri dönüşü kaybolmuş ödeme şimdi sonuçlandı: hata değil, sonuç döner
+            return _attempt_response(pending, license_req, replay=True)
         if outcome.kind == "inceleme":
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=REVIEW_MESSAGE)
         if outcome.kind == "beklemede":
@@ -495,7 +512,12 @@ def iyzico_callback(
 
     try:
         license_req, payment = _locked_request_and_payment(db, found.id, found.request_id)
+        if payment.status == PaymentStatus.PENDING and payment.callback_received_at is None:
+            # Kilit altında işaretlenir; settle sonucuyla (ya da aşağıdaki commit ile) birlikte yazılır
+            payment.callback_received_at = datetime.now(timezone.utc)
+            db.flush()
         outcome = settle_pending_payment(db, license_req, payment, make_client(), ip=get_client_ip(request))
+        db.commit()
     except Exception:
         db.rollback()
         logger.exception("iyzico geri dönüşü işlenemedi (ödeme %s)", found.id)

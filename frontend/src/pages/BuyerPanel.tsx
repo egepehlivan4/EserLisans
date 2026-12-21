@@ -55,6 +55,21 @@ function pendingIyzicoPayment(req: LicenseRequest): Payment | undefined {
   );
 }
 
+// Taleplerim satırındaki not: geri tuşuyla dönen ya da incelemede bekleyen alıcıya
+function pendingPaymentNote(req: LicenseRequest): string {
+  const pending = pendingIyzicoPayment(req);
+  if (!pending) return '';
+  if (req.status !== 'awaiting_payment') {
+    // 7 gün kuralıyla kapanmış talep, sonucu belirsiz ödeme (BR-12)
+    return 'Ödemeniz incelemede; kartınızdan tutar çekildiyse iade edilecek ve e-postayla bildirilecek.';
+  }
+  if (pending.review_flagged_at) return IYZICO_REVIEW_MESSAGE;
+  if (pending.page_resumable) {
+    return 'Ödeme tamamlanmadı. Kart reddedildiyse aşağıdan aynı iyzico sayfasına dönüp başka bir kartla deneyebilirsiniz.';
+  }
+  return 'Önceki ödeme denemenizin sonucu birkaç dakika içinde kesinleşecek; ödeme iki kez alınmaz.';
+}
+
 function generateIdempotencyKey(requestId: number): string {
   const randomPart =
     typeof crypto !== 'undefined' && 'randomUUID' in crypto
@@ -365,6 +380,15 @@ export function BuyerPanel() {
             }),
           }
         );
+        if (init.payment.status === 'succeeded') {
+          // Geri dönüşü kaybolmuş ödeme bu istekte sonuçlandı
+          setFeedback(
+            `Ödeme onaylandı! Lisansınız aktifleşti: ${init.license?.license_number ?? ''}`
+          );
+          setPayModalReq(null);
+          await loadRequests();
+          return;
+        }
         if (init.payment_page_url && isIyzicoPaymentPage(init.payment_page_url)) {
           // Kart bilgisi iyzico'nun sayfasına girilir; bizim sunucumuza hiç gelmez (FR-4.7.5)
           window.location.assign(init.payment_page_url);
@@ -400,6 +424,7 @@ export function BuyerPanel() {
       await loadRequests();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Ödeme işlemi başarısız.');
+      await loadRequests();
     } finally {
       setPaying(false);
     }
@@ -684,14 +709,11 @@ export function BuyerPanel() {
                               Sözleşmeyi Onayla
                             </button>
                           )}
-                          {req.status === 'awaiting_payment' &&
-                            pendingIyzicoPayment(req) && (
-                              <div className="muted-text" style={{ marginBottom: 6 }}>
-                                {pendingIyzicoPayment(req)?.review_flagged_at
-                                  ? IYZICO_REVIEW_MESSAGE
-                                  : 'Ödeme tamamlanmadı. Kart reddedildiyse aşağıdan aynı iyzico sayfasına dönüp başka bir kartla deneyebilirsiniz.'}
-                              </div>
-                            )}
+                          {pendingIyzicoPayment(req) && (
+                            <div className="muted-text" style={{ marginBottom: 6 }}>
+                              {pendingPaymentNote(req)}
+                            </div>
+                          )}
                           {req.status === 'awaiting_payment' &&
                             !pendingIyzicoPayment(req)?.review_flagged_at && (
                             <button

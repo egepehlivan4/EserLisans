@@ -250,6 +250,7 @@ export interface Payment {
   idempotency_key: string;
   completed_at: string | null;
   review_flagged_at?: string | null; // iyzico: ödeme incelemede
+  page_resumable?: boolean; // iyzico: aynı ödeme sayfasına dönülebilir
   created_at: string;
   revenue_shares: RevenueShare[];
 }
