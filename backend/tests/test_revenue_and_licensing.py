@@ -310,7 +310,8 @@ def test_paid_license_end_to_end_failures_idempotency_and_expiration(
     assert acc.json()["status"] == "awaiting_payment"
 
     # BFR-22: Başarısız ödeme senaryoları (lisans aktif olmamalı)
-    for scenario in ("insufficient_funds", "invalid_card", "suspected_fraud"):
+    # Tablo 37: ödeme reddi 200 + "failed" (402 değil); dört FR-4.7.10 nedeni
+    for scenario in ("insufficient_funds", "invalid_card", "suspected_fraud", "provider_error"):
         fail_resp = client.post(
             f"/api/license-requests/{req_id}/pay",
             headers=lic_h,
