@@ -21,6 +21,7 @@ from app.models.catalog import LicenseTerms, Work, WorkAuthor
 from app.models.enums import (
     ApprovalParty,
     IntendedUse,
+    PaymentFailureReason,
     PaymentStatus,
     PermissionLevel,
     RecipientType,
@@ -47,7 +48,7 @@ from app.schemas.licensing import (
     RevenueSummaryResponse,
 )
 from app.services.payment_service import get_payment_adapter
-from app.services.revenue_service import calculate_revenue_shares
+from app.services.revenue_service import RevenueBreakdown, calculate_revenue_shares
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Lisanslama ve Ödeme"])
@@ -556,6 +557,108 @@ def accept_license_contract(
     return _serialize_request(loaded)
 
 
+def record_payment_failure(
+    db: Session,
+    *,
+    payment: Payment,
+    reason: PaymentFailureReason,
+    actor_user_id: int | None,
+    ip_address: str | None,
+) -> None:
+    """FR-4.7.10: denemeyi 'başarısız' ödeme kaydı olarak saklar ve işlem geçmişine yazar; talebin
+    durumu değişmez. Yeni ya da 'pending' bir ödeme kaydı alır; commit çağırana aittir."""
+    payment.status = PaymentStatus.FAILED
+    payment.failure_reason = reason
+    payment.completed_at = datetime.now(timezone.utc)
+    db.add(payment)
+    db.flush()
+    record_audit(
+        db,
+        actor_user_id=actor_user_id,
+        action="payment.failed",
+        entity_type="payment",
+        entity_id=payment.id,
+        new_value={"request_id": payment.request_id, "amount": str(payment.amount), "failure_reason": reason.value},
+        ip_address=ip_address,
+    )
+
+
+def finalize_payment_success(
+    db: Session,
+    *,
+    license_req: LicenseRequest,
+    payment: Payment,
+    breakdown: RevenueBreakdown,
+    actor_user_id: int | None,
+    ip_address: str | None,
+) -> License:
+    """FR-4.7.6 / BFR-23: ödeme + gelir payları + lisans + "Aktif" durumu tek işlemde (commit çağırana ait).
+    Yeni ya da 'pending' bir ödeme kaydı alır."""
+    payment.status = PaymentStatus.SUCCEEDED
+    payment.failure_reason = None
+    payment.completed_at = datetime.now(timezone.utc)
+    db.add(payment)
+    db.flush()
+
+    # Platform komisyonu (%15)
+    db.add(
+        RevenueShare(
+            payment_id=payment.id,
+            recipient_type=RecipientType.PLATFORM,
+            recipient_user_id=None,
+            recipient_org_id=None,
+            share_percent=breakdown.platform_share_percent,
+            amount=breakdown.platform_amount,
+        )
+    )
+    # Yayınevi payı
+    db.add(
+        RevenueShare(
+            payment_id=payment.id,
+            recipient_type=RecipientType.PUBLISHER,
+            recipient_user_id=None,
+            recipient_org_id=license_req.work.publisher_org_id,
+            share_percent=breakdown.publisher_share_percent,
+            amount=breakdown.publisher_amount,
+        )
+    )
+    # Yazar pay(lar)ı
+    for alloc in breakdown.author_allocations:
+        db.add(
+            RevenueShare(
+                payment_id=payment.id,
+                recipient_type=RecipientType.AUTHOR,
+                recipient_user_id=alloc.author_id,
+                recipient_org_id=None,
+                share_percent=alloc.effective_share_percent,
+                amount=alloc.amount,
+            )
+        )
+
+    old_status = license_req.status.value
+    transition_request_status(license_req, RequestStatus.ACTIVE)
+    lic = _create_active_license(db, license_req=license_req)
+
+    record_audit(
+        db,
+        actor_user_id=actor_user_id,
+        action="payment.succeeded",
+        entity_type="payment",
+        entity_id=payment.id,
+        old_value={"request_status": old_status},
+        new_value={
+            "request_id": license_req.id,
+            "request_status": license_req.status.value,
+            "license_number": lic.license_number,
+            "amount": str(payment.amount),
+            "platform_commission": str(breakdown.platform_amount),
+            "publisher_amount": str(breakdown.publisher_amount),
+        },
+        ip_address=ip_address,
+    )
+    return lic
+
+
 @router.post(
     "/api/license-requests/{request_id}/pay",
     response_model=PaymentAttemptResponse,
@@ -632,40 +735,22 @@ def pay_license_request(
         simulation_scenario=payload.simulation_scenario,
     )
 
-    now = datetime.now(timezone.utc)
+    payment = Payment(
+        request_id=license_req.id,
+        amount=amount,
+        currency=license_req.terms.currency,
+        provider=payload.provider,
+        provider_reference=charge_result.provider_reference,
+        idempotency_key=payload.idempotency_key,
+    )
+    ip = get_client_ip(request)
     if not charge_result.succeeded:
-        # BFR-22: Başarısız ödeme -> lisans aktif olmaz, neden kaydedilir, durum awaiting_payment kalır
-        failed_payment = Payment(
-            request_id=license_req.id,
-            amount=amount,
-            currency=license_req.terms.currency,
-            status=PaymentStatus.FAILED,
-            provider=payload.provider,
-            provider_reference=charge_result.provider_reference,
-            failure_reason=charge_result.failure_reason,
-            idempotency_key=payload.idempotency_key,
-            completed_at=now,
-        )
-        db.add(failed_payment)
-        db.flush()
-
-        record_audit(
-            db,
-            actor_user_id=licensee_user.id,
-            action="payment.failed",
-            entity_type="payment",
-            entity_id=failed_payment.id,
-            new_value={
-                "request_id": license_req.id,
-                "amount": str(amount),
-                "failure_reason": charge_result.failure_reason.value if charge_result.failure_reason else None,
-            },
-            ip_address=get_client_ip(request),
-        )
+        reason = charge_result.failure_reason or PaymentFailureReason.PROVIDER_ERROR
+        record_payment_failure(db, payment=payment, reason=reason, actor_user_id=licensee_user.id, ip_address=ip)
         db.commit()
-        db.refresh(failed_payment)
+        db.refresh(payment)
         return PaymentAttemptResponse(
-            payment=PaymentResponse.model_validate(failed_payment),
+            payment=PaymentResponse.model_validate(payment),
             request_status=license_req.status,
             license=None,
             idempotent_replay=False,
@@ -673,77 +758,10 @@ def pay_license_request(
             error_message=f"Ödeme alınamadı. {charge_result.error_message or ''}".strip(),
         )
 
-    # BFR-23: Tek ACID veritabanı işleminde Payment + RevenueShare + License + Active geçişi
     try:
-        succeeded_payment = Payment(
-            request_id=license_req.id,
-            amount=amount,
-            currency=license_req.terms.currency,
-            status=PaymentStatus.SUCCEEDED,
-            provider=payload.provider,
-            provider_reference=charge_result.provider_reference,
-            failure_reason=None,
-            idempotency_key=payload.idempotency_key,
-            completed_at=now,
-        )
-        db.add(succeeded_payment)
-        db.flush()
-
-        # Platform komisyonu (%15)
-        db.add(
-            RevenueShare(
-                payment_id=succeeded_payment.id,
-                recipient_type=RecipientType.PLATFORM,
-                recipient_user_id=None,
-                recipient_org_id=None,
-                share_percent=breakdown.platform_share_percent,
-                amount=breakdown.platform_amount,
-            )
-        )
-        # Yayınevi payı
-        db.add(
-            RevenueShare(
-                payment_id=succeeded_payment.id,
-                recipient_type=RecipientType.PUBLISHER,
-                recipient_user_id=None,
-                recipient_org_id=license_req.work.publisher_org_id,
-                share_percent=breakdown.publisher_share_percent,
-                amount=breakdown.publisher_amount,
-            )
-        )
-        # Yazar pay(lar)ı
-        for alloc in breakdown.author_allocations:
-            db.add(
-                RevenueShare(
-                    payment_id=succeeded_payment.id,
-                    recipient_type=RecipientType.AUTHOR,
-                    recipient_user_id=alloc.author_id,
-                    recipient_org_id=None,
-                    share_percent=alloc.effective_share_percent,
-                    amount=alloc.amount,
-                )
-            )
-
-        old_status = license_req.status.value
-        transition_request_status(license_req, RequestStatus.ACTIVE)
-        lic = _create_active_license(db, license_req=license_req)
-
-        record_audit(
-            db,
-            actor_user_id=licensee_user.id,
-            action="payment.succeeded",
-            entity_type="payment",
-            entity_id=succeeded_payment.id,
-            old_value={"request_status": old_status},
-            new_value={
-                "request_id": license_req.id,
-                "request_status": license_req.status.value,
-                "license_number": lic.license_number,
-                "amount": str(amount),
-                "platform_commission": str(breakdown.platform_amount),
-                "publisher_amount": str(breakdown.publisher_amount),
-            },
-            ip_address=get_client_ip(request),
+        lic = finalize_payment_success(
+            db, license_req=license_req, payment=payment, breakdown=breakdown,
+            actor_user_id=licensee_user.id, ip_address=ip,
         )
         db.commit()
     except Exception:
@@ -752,7 +770,7 @@ def pay_license_request(
 
     reloaded_payment = db.scalar(
         select(Payment)
-        .where(Payment.id == succeeded_payment.id)
+        .where(Payment.id == payment.id)
         .options(selectinload(Payment.revenue_shares))
         .execution_options(populate_existing=True)
     )
