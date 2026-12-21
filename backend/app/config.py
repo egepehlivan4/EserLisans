@@ -3,7 +3,7 @@ from decimal import Decimal
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -36,8 +36,9 @@ class Ayarlar(BaseSettings):
     # Ödeme sağlayıcısı: varsayılan dahili simülasyon. "iyzico" yalnızca iyzico SANDBOX'ı açar
     # (taban adres koddadır, canlıya çevrilemez). Anahtarlar yalnızca .env / ortam değişkeninden okunur.
     odeme_saglayici: Literal["simulasyon", "iyzico"] = "simulasyon"
-    iyzico_api_anahtari: str = ""
-    iyzico_gizli_anahtar: str = ""
+    # SecretStr: ayarlar nesnesi, hata ve günlük çıktısında anahtarlar maskelenir
+    iyzico_api_anahtari: SecretStr = SecretStr("")
+    iyzico_gizli_anahtar: SecretStr = SecretStr("")
 
     # Dış ISBN servisleri (Google Books, Open Library). Testlerde ve çevrimdışı çalışırken kapatılabilir.
     dis_isbn_servisleri: bool = True
@@ -45,7 +46,8 @@ class Ayarlar(BaseSettings):
     @model_validator(mode="after")
     def _iyzico_anahtarlari(self) -> "Ayarlar":
         # Fail fast: iyzico seçilip anahtar girilmemişse uygulama hiç açılmaz
-        if self.odeme_saglayici == "iyzico" and not (self.iyzico_api_anahtari and self.iyzico_gizli_anahtar):
+        keys = (self.iyzico_api_anahtari.get_secret_value(), self.iyzico_gizli_anahtar.get_secret_value())
+        if self.odeme_saglayici == "iyzico" and not all(keys):
             raise ValueError("ODEME_SAGLAYICI=iyzico için IYZICO_API_ANAHTARI ve IYZICO_GIZLI_ANAHTAR gerekli.")
         return self
 
