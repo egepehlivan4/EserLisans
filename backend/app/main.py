@@ -13,15 +13,13 @@ from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.config import ayarlar
+from app.core.logging import quiet_http_loggers
 from app.core.validation_errors import http_exception_handler, validation_exception_handler
 from app.database import get_db
 from app.routers import admin, auth, licensing, payments_iyzico, reports, works
 
 logging.basicConfig(level=logging.INFO)  # e-posta bildirimleri geliştirme ortamında terminale yazılır
-# HTTP kütüphanelerinin ayıklama günlükleri istek ayrıntısı yazar; iyzico Authorization başlığı (base64
-# API anahtarı) hiçbir günlük seviyesinde çıkmasın diye kök seviye ne olursa olsun WARNING'e sabitlenir.
-for _http_logger in ("httpx", "httpcore"):
-    logging.getLogger(_http_logger).setLevel(logging.WARNING)
+quiet_http_loggers()  # iyzico Authorization başlığı günlüğe düşmesin (app/core/logging.py)
 
 OPENAPI_TAGS = [
     {

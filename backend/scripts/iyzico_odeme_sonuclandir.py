@@ -26,6 +26,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.core.audit import record_audit
+from app.core.logging import quiet_http_loggers
 from app.database import OturumFabrikasi
 from app.models.enums import PaymentFailureReason, PaymentProvider, PaymentStatus
 from app.models.payments import Payment
@@ -186,6 +187,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    quiet_http_loggers()  # iyzico retrieve isteği günlüğe düşmesin (app/core/logging.py)
     with OturumFabrikasi() as db:
         try:
             print(resolve_payment(
