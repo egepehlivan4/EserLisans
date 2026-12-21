@@ -5,6 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
+from app.core.metin import TekSatirMetin
 from app.models.enums import (
     ApprovalDecision,
     InvitationStatus,
@@ -70,7 +71,7 @@ class TermsProposalInput(BaseModel):
 
 class WorkCreateRequest(BaseModel):
     isbn: str = Field(min_length=10, max_length=20)
-    title: str | None = Field(default=None, min_length=1, max_length=300)
+    title: TekSatirMetin | None = Field(default=None, min_length=1, max_length=300)
     publication_year: int | None = Field(default=None, ge=1500, le=2100)
     language_code: str | None = Field(default=None, max_length=10)
     category: str | None = Field(default=None, max_length=100)

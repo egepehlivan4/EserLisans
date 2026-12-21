@@ -581,19 +581,90 @@ def test_smtp_hatasi_digerlerinin_gonderimini_durdurmaz(
     assert sorted(m["To"] for m in outbox.find("Yeni lisans talebi")) == sorted([w.a2.email, CORPORATE])
 
 
-@pytest.mark.xfail(strict=True, reason="BULGU-2: başlıkta satır sonu varsa e-posta başlığı try dışında kurulduğu için istek 500 döner")
 def test_basliktaki_satir_sonu_istegi_bozmaz(
+    client: TestClient, db_session: Session, approved_publisher_user: User, outbox: Outbox
+):
+    """BULGU-2: başlıktaki CR/LF girişte temizlenir; istek 201 döner ve e-posta tek satır konuyla gider."""
+    a1 = _user(db_session, "tek.yazar@gazi.com", UserRole.AUTHOR, "Ayşe", "Bilgin", "Yazar123!")
+    pub_h = auth_headers(client, approved_publisher_user.email, "Yayinevi123!")
+    r = client.post(
+        "/api/works", headers=pub_h,
+        json={"isbn": "9780131103627", "title": "Birinci satır\r\nİkinci\tsatır\u2028son",
+              "authors": [{"author_code": a1.author_code, "split_percent": "100"}]},
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["title"] == "Birinci satır İkinci satır son"
+    (msg,) = outbox.find("Onayınızı bekleyen eser")
+    assert msg["Subject"] == "Onayınızı bekleyen eser: Birinci satır İkinci satır son"
+
+
+def test_yalnizca_kontrol_karakterinden_olusan_baslik_reddedilir(
     client: TestClient, db_session: Session, approved_publisher_user: User, outbox: Outbox
 ):
     a1 = _user(db_session, "tek.yazar@gazi.com", UserRole.AUTHOR, "Ayşe", "Bilgin", "Yazar123!")
     pub_h = auth_headers(client, approved_publisher_user.email, "Yayinevi123!")
-    client_no_raise = TestClient(client.app, raise_server_exceptions=False)
-    r = client_no_raise.post(
+    r = client.post(
         "/api/works", headers=pub_h,
-        json={"isbn": "9780131103627", "title": "Birinci satır\nİkinci satır",
+        json={"isbn": "9780131103627", "title": "\r\n\t",
               "authors": [{"author_code": a1.author_code, "split_percent": "100"}]},
     )
-    assert r.status_code in (201, 422), r.text
+    assert r.status_code == 422
+    assert outbox.messages == []
+
+
+def test_kayitta_ad_ve_kurum_adindaki_kontrol_karakterleri_temizlenir(client: TestClient, outbox: Outbox):
+    r = client.post(
+        "/api/auth/register",
+        json={
+            "email": "yetkili@yayin.com", "password": "YayinSifre123!", "first_name": "Deniz\r\nBcc: x@y.com",
+            "last_name": "Yet\x00kili", "role": "publisher_staff", "privacy_notice_accepted": True,
+            "organization": {"name": "Örnek\nYayıncılık\x1fA.Ş.", "tax_or_mersis_no": "9988776655",
+                             "corporate_email": "kurumsal@yayin.com"},
+        },
+    )
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert (body["first_name"], body["last_name"]) == ("Deniz Bcc: x@y.com", "Yet kili")
+    assert body["organization"]["name"] == "Örnek Yayıncılık A.Ş."
+    (msg,) = outbox.messages
+    assert msg["To"] == "yetkili@yayin.com" and msg["Bcc"] is None
+
+
+def test_dis_servis_kunyesindeki_kontrol_karakterleri_temizlenir(monkeypatch: pytest.MonkeyPatch):
+    """Google Books ve Open Library'den gelen başlık, yazar ve yayınevi adı tek satıra indirilir."""
+    class _Resp:
+        def __init__(self, data: dict) -> None:
+            self._data = data
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return self._data
+
+    google = {"items": [{"volumeInfo": {"title": "Kitap\r\nAdı", "authors": ["Ayşe\nBilgin", "Can\tŞahin"],
+                                        "publisher": "Gazi\u2029Yayınevi"}}]}
+    monkeypatch.setattr(isbn_service.httpx, "get", lambda url, timeout: _Resp(google))
+    g = isbn_service._fetch_google_books("9780131103627")
+    assert (g["title"], g["authors_text"], g["publisher_name"]) == ("Kitap Adı", "Ayşe Bilgin, Can Şahin", "Gazi Yayınevi")
+
+    olib = {"ISBN:9780131103627": {"title": "Kitap\x0bAdı", "authors": [{"name": "Ayşe\r\nBilgin"}],
+                                   "publishers": [{"name": "Gazi\x85Yayınevi"}]}}
+    monkeypatch.setattr(isbn_service.httpx, "get", lambda url, timeout: _Resp(olib))
+    o = isbn_service._fetch_open_library("9780131103627")
+    assert (o["title"], o["authors_text"], o["publisher_name"]) == ("Kitap Adı", "Ayşe Bilgin", "Gazi Yayınevi")
+
+
+def test_ileti_kurulamazsa_hata_loga_yazilir_digerleri_gider(outbox: Outbox, caplog: pytest.LogCaptureFixture):
+    """İleti kurulumu da try içinde: geçersiz başlıklı tek alıcı hata yükseltmez, sonraki alıcıya gider.
+    Konudaki CR/LF e-posta katmanında da boşluğa çevrilir."""
+    with caplog.at_level(logging.ERROR, logger="eserlisans.email"):
+        email_module.send_transactional_email("bozuk@test.com\r\nBcc: x@y.com", "Konu", "Gövde")
+        email_module.send_transactional_email("saglam@test.com", "Satır\r\nkırık konu", "Gövde")
+    (msg,) = outbox.messages
+    assert msg["To"] == "saglam@test.com" and msg["Subject"] == "Satır kırık konu"
+    errors = [rec for rec in caplog.records if rec.name == "eserlisans.email" and rec.levelno >= logging.ERROR]
+    assert len(errors) == 1 and "\n" not in errors[0].getMessage()  # %r: günlük satırı da bölünmez
 
 
 # === 3. FR-4.12.4: SMTP ayarı yoksa gönderilmez, içerikle günlüğe yazılır =========================
