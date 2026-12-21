@@ -157,6 +157,8 @@ def test_canli_sandbox_initialize_ve_imza(live_client: iyz.IyzicoClient, live_in
 @pytest.mark.iyzico
 def test_canli_sandbox_odenmemis_token_retrieve(live_client: iyz.IyzicoClient, live_init: dict):
     """Ödenmemiş token sorgusu başarılı ödeme göstermemeli; yanıtta imza varsa doğrulanmalı."""
+    if not live_init.get("token"):
+        pytest.fail(f"initialize başarısız: errorCode={live_init.get('errorCode')}")
     resp = live_client.retrieve(live_init["token"], live_init["_conversation_id"])
     print(
         f"\nretrieve: status={resp.get('status')} paymentStatus={resp.get('paymentStatus')} "
