@@ -560,6 +560,59 @@ def test_search_isbn_with_dashes_and_literal_wildcards(
     assert [w["title"] for w in client.get("/api/works", headers=lic_h, params={"q": "_"}).json()] == ["Alt_Çizgi"]
 
 
+def test_search_turkish_case_isbn_and_author_in_sql(
+    client: TestClient, db_session: Session, approved_publisher_user: User
+):
+    """FR-4.5.2 (örnek: "istanbul" → "İSTANBUL"), FR-4.5.3 (q ile tireli/boşluklu ISBN tam eşleşme; kısmi ISBN
+    eşleşmez), yazar adı ve Yazar ID ile arama (DB-7). Arama veritabanında yapılır."""
+    author = _create_author(db_session, "sql@yazar.com", "Şükrü", "Işık")
+    other = _create_author(db_session, "diger@yazar.com", "Diğer", "Yazar")
+    from app.models.catalog import WorkAuthor
+
+    *ids, other_id = _seed_licensable_works(
+        db_session, approved_publisher_user, author, ["İSTANBUL HATIRALARI", "Çiçek", "Başka Kitap"]
+    )
+    db_session.scalars(select(WorkAuthor).where(WorkAuthor.work_id == other_id)).one().author_id = other.id
+    db_session.commit()
+    _create_licensee(db_session)
+    lic_h = auth_headers(client, "alici@nlp.com", "AliciSifre123!")
+
+    def titles(**params: str) -> list[str]:
+        r = client.get("/api/works", headers=lic_h, params=params)
+        assert r.status_code == 200
+        return [w["title"] for w in r.json()]
+
+    assert titles(q="istanbul") == ["İSTANBUL HATIRALARI"]
+    assert titles(q="ISTANBUL hatıraları") == ["İSTANBUL HATIRALARI"]
+    assert titles(title="cicek") == ["Çiçek"]
+    assert titles(q="sukru isik") == ["Çiçek", "İSTANBUL HATIRALARI"]
+    assert titles(author="IŞIK") == ["Çiçek", "İSTANBUL HATIRALARI"]
+    assert titles(q=author.author_code.lower()) == ["Çiçek", "İSTANBUL HATIRALARI"]
+
+    isbn = client.get(f"/api/works/{other_id}", headers=lic_h).json()["isbn"]
+    assert titles(q=f"{isbn[:3]}-{isbn[3:6]}-{isbn[6:12]}-{isbn[12]}") == ["Başka Kitap"]
+    assert titles(q=f"{isbn[:3]} {isbn[3:]}") == ["Başka Kitap"]
+    assert titles(q=isbn[:8]) == []  # tam eşleşme: ISBN'in bir parçası eşleşmez (FR-4.5.3)
+    assert [w["id"] for w in client.get("/api/works", headers=lic_h, params={"q": "zzz"}).json()] == []
+    assert ids  # yerleştirildi
+
+
+@postgres_only
+def test_pg_normalize_function_matches_python(db_session: Session):
+    """DB-7: veritabanındaki eserlisans_normalize, Python'daki normalize_turkish ile aynı sonucu verir; aksi
+    hâlde arama ve sıralama veritabanında farklı davranırdı."""
+    from sqlalchemy import text
+
+    samples = [
+        "İSTANBUL", "ISTANBUL", "ıstanbul", "Çağdaş Türk Dili", "ŞİİRLER", "Göğüs Ölçüsü", "Âşık Veysel",
+        "Îmân ve Ûmit", "  boşluklu başlık\t", "Yüzde %50 Kitap", "Alt_Çizgi", "Café Crème", "ﬁligran",
+        "Naïve Résumé", "KIRMIZI ışık", "Eser 001", "",
+    ]
+    for sample in samples:
+        got = db_session.execute(text("SELECT eserlisans_normalize(:s)"), {"s": sample}).scalar_one()
+        assert got == normalize_turkish(sample), sample
+
+
 def test_licensee_view_hides_shares_and_admin_sees_no_works(
     client: TestClient, db_session: Session, approved_publisher_user: User, admin_user: User
 ):

@@ -2,11 +2,12 @@
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import hashlib
+import re
 import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from sqlalchemy import exists, func, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy import exists, func, select, union
+from sqlalchemy.orm import Session, aliased, selectinload
 
 from app.api.deps import get_current_user, require_publisher, require_roles
 from app.config import ayarlar
@@ -484,6 +485,45 @@ def create_work(
     return _serialize_work(db, loaded)
 
 
+def _title_matches(text_norm: str):
+    """Normalize başlık text_norm'u içerir; ix_works_title_norm_trgm (pg_trgm GIN) bu ifadeyi kullanır."""
+    return func.eserlisans_normalize(Work.title).contains(text_norm, autoescape=True)
+
+
+def _author_work_ids(text_norm: str):
+    """Yazar adı, soyadı ya da Yazar ID'si text_norm'u içeren yazarların eserleri (DB-7: work_authors/users)."""
+    full_name = User.first_name + " " + User.last_name + " " + func.coalesce(User.author_code, "")
+    return (
+        select(WorkAuthor.work_id)
+        .join(User, User.id == WorkAuthor.author_id)
+        .where(func.eserlisans_normalize(full_name).contains(text_norm, autoescape=True))
+    )
+
+
+def _isbn_in_query(q: str) -> str | None:
+    """Arama metni (tire ve boşluklar atılınca) bir ISBN ise 13 haneli biçimi; tam eşleşme için (FR-4.5.3)."""
+    cleaned = re.sub(r"[-\s]+", "", q.strip())
+    if not re.fullmatch(r"[0-9]{13}|[0-9]{9}[0-9Xx]", cleaned):
+        return None
+    try:
+        return validate_and_normalize_isbn(cleaned)
+    except ValueError:
+        return cleaned if len(cleaned) == 13 else None
+
+
+def _current_permission_level():
+    """Eserin geçerli koşulunun izin seviyesi: en yeni onaylı sürüm, yoksa en yeni sürüm."""
+    terms = aliased(LicenseTerms)
+    return (
+        select(terms.permission_level)
+        .where(terms.work_id == Work.id)
+        .order_by((terms.status == TermsStatus.APPROVED).desc(), terms.version_no.desc())
+        .limit(1)
+        .correlate(Work)
+        .scalar_subquery()
+    )
+
+
 @router.get(
     "",
     response_model=list[WorkResponse],
@@ -528,47 +568,31 @@ def list_and_search_works(
             pass
         stmt = stmt.where(Work.isbn == cleaned_isbn)
 
-    works = list(db.scalars(stmt.execution_options(populate_existing=True)).all())
-
-    # Türkçe karakter duyarlı (İ/ı/ş/ğ/ç/ö/ü/â) filtreleme (SCRUM-85)
+    # Arama veritabanında (NFR-PER-3, DB-7). Metinler Python'da, sütunlar veritabanında aynı kurallarla
+    # (eserlisans_normalize = normalize_turkish) Türkçe karakter ve büyük/küçük harf duyarsız karşılaştırılır
+    # (FR-4.5.2). contains(autoescape=True) % ve _ karakterlerini düz karakter yapar (FR-4.5.5).
     q_norm = normalize_turkish(q)
     title_norm = normalize_turkish(title)
     author_norm = normalize_turkish(author)
+    if title_norm:
+        stmt = stmt.where(_title_matches(title_norm))
+    if author_norm:
+        stmt = stmt.where(Work.id.in_(_author_work_ids(author_norm)))
+    if q_norm:
+        # Başlık (trigram GIN dizini), yazar adı (work_authors/users) ya da tam ISBN (benzersiz dizin)
+        candidates = [select(Work.id).where(_title_matches(q_norm)), _author_work_ids(q_norm)]
+        q_isbn = _isbn_in_query(q)
+        if q_isbn:
+            candidates.append(select(Work.id).where(Work.isbn == q_isbn))
+        stmt = stmt.where(Work.id.in_(union(*candidates)))
+    if permission_level is not None:
+        stmt = stmt.where(_current_permission_level() == permission_level)
 
-    filtered: list[Work] = []
-    for work in works:
-        work_title_norm = normalize_turkish(work.title)
-        author_haystack = " ".join(
-            normalize_turkish(f"{link.author.first_name} {link.author.last_name} {link.author.author_code or ''}")
-            for link in work.author_links
-        )
-        if title_norm and title_norm not in work_title_norm:
-            continue
-        if author_norm and author_norm not in author_haystack:
-            continue
-        if q_norm:
-            q_digits = q_norm.replace("-", "").replace(" ", "")
-            if (
-                q_norm not in work_title_norm
-                and q_norm not in author_haystack
-                and (not q_digits or q_digits not in work.isbn)
-            ):
-                continue
-
-        if permission_level is not None:
-            terms_sorted = sorted(work.terms_versions, key=lambda t: t.version_no)
-            active_terms = next(
-                (t for t in reversed(terms_sorted) if t.status == TermsStatus.APPROVED),
-                terms_sorted[-1] if terms_sorted else None,
-            )
-            if active_terms is None or active_terms.permission_level != permission_level:
-                continue
-
-        filtered.append(work)
-
-    # FR-4.5.4: başlığa göre (Türkçe karakter duyarlı) sıralama, varsayılan 50 / en çok 200 sonuç
-    filtered.sort(key=lambda w: (normalize_turkish(w.title), w.id))
-    return [_serialize_for(db, w, current_user) for w in filtered[:limit]]
+    # FR-4.5.4: başlığa göre (Türkçe karakter duyarlı) sıralama, varsayılan 50 / en çok 200 sonuç.
+    # COLLATE "C" kod noktası sırasıdır (önceki Python sıralamasıyla aynı); ix_works_title_norm_sirala kullanılır.
+    stmt = stmt.order_by(func.eserlisans_normalize(Work.title).collate("C"), Work.id).limit(limit)
+    works = list(db.scalars(stmt.execution_options(populate_existing=True)).all())
+    return [_serialize_for(db, w, current_user) for w in works]
 
 
 @router.get(

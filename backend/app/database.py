@@ -2,8 +2,10 @@
 from collections.abc import Iterator
 from datetime import datetime
 from decimal import Decimal
+import sqlite3
 
-from sqlalchemy import MetaData, Numeric, create_engine
+from sqlalchemy import MetaData, Numeric, create_engine, event
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.types import TIMESTAMP
 
@@ -24,6 +26,21 @@ class Base(DeclarativeBase):
         datetime: TIMESTAMP(timezone=True),
         Decimal: Numeric(12, 2),
     }
+
+
+@event.listens_for(Engine, "connect")
+def _sqlite_arama_fonksiyonlari(dbapi_connection, _connection_record) -> None:
+    """SQLite'ta (testler) PostgreSQL'deki eserlisans_normalize fonksiyonu ve "C" sıralaması yoktur; aynı
+    adlarla Python karşılıkları kaydedilir, böylece eser araması tek kod yoluyla iki veritabanında çalışır."""
+    if not isinstance(dbapi_connection, sqlite3.Connection):
+        return
+    from app.services.isbn_service import normalize_turkish  # döngüsel içe aktarım: modeller bu modülü yükler
+
+    dbapi_connection.create_function(
+        "eserlisans_normalize", 1, lambda metin: None if metin is None else normalize_turkish(metin),
+        deterministic=True,
+    )
+    dbapi_connection.create_collation("C", lambda a, b: (a > b) - (a < b))  # kod noktası sırası
 
 
 engine = create_engine(ayarlar().database_url, pool_pre_ping=True)
