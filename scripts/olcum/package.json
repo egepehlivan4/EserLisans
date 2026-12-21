@@ -1,0 +1,10 @@
+{
+  "name": "eserlisans-olcum",
+  "private": true,
+  "description": "Lighthouse ölçümü (NFR-PER-1, NFR-KAL-3). Kurulum: cd scripts/olcum && npm install",
+  "type": "module",
+  "devDependencies": {
+    "lighthouse": "13.9.1",
+    "puppeteer-core": "26.3.0"
+  }
+}

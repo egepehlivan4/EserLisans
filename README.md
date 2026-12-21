@@ -55,6 +55,8 @@ flowchart LR
     N -->|/api| B[FastAPI<br/>backend]
     B --> P[(PostgreSQL 18)]
     S[scheduler<br/>günlük görev] --> P
+    Y[backup<br/>gece yedeği] --> P
+    Y --> D[./yedekler]
     B --> G[Google Books /<br/>Open Library]
     B --> M[SMTP]
     S --> M
@@ -69,6 +71,7 @@ flowchart LR
 | `db` | PostgreSQL 18; yalnızca `127.0.0.1:55432`'den erişilir, dış ağa açık değildir |
 | `migrate` | Açılışta `alembic upgrade head` ve kısıtlı uygulama rolü (`eserlisans_app`) yetkileri; tek seferlik |
 | `scheduler` | Günlük görev, her gün 03:30 (Europe/Istanbul): süresi dolan lisanslar, 7 günlük ödeme zaman aşımı, 30 gün hatırlatması, bekleyen iyzico ödemelerinin sonuçlandırılması |
+| `backup` | Veritabanı tam yedeği, her gece 03:00 (Europe/Istanbul) `./yedekler`'e; 7 günden eskiler silinir ([Yedekleme](#yedekleme)) |
 
 Dış servisler: Google Books ve Open Library (ISBN künyesi), SMTP (e-posta; ayarlanmazsa e-postalar günlüğe
 yazılır), iyzico sandbox (isteğe bağlı ödeme).
@@ -180,6 +183,8 @@ durur; `.env` git'e eklenmez. Şifrelerde URL'de sorun çıkaran karakterler (`@
 | `SEED_PASSWORD` | Seed ile açılan yönetici hesabının şifresi, en az 8 karakter | Seed için | boş |
 | `SEED_ADMIN_EMAIL` | Yönetici hesabının e-postası | Hayır | `admin@eserlisans.example` |
 | `GUNLUK_GOREV_SAATI` | Günlük görev saati (Europe/Istanbul) | Hayır | `03:30` |
+| `YEDEK_SAATI` | Gece yedeğinin saati (Europe/Istanbul) | Hayır | `03:00` |
+| `YEDEK_SAKLAMA_GUN` | Yedeklerin saklanacağı gün sayısı | Hayır | `7` |
 
 Zorunlu değerlerden biri boşsa `docker compose` başlamaz ve hangi değişkenin eksik olduğunu yazar. `ODEME_SAGLAYICI=iyzico`
 seçilip anahtarlar boşsa backend açılmaz.
@@ -238,6 +243,33 @@ Son kullanma tarihi ileri herhangi bir tarih; 3D Secure şifresi `283126`.
 - **localhost:** iyzico'nun dönüşü alıcının tarayıcısından gelir; yerelde tünel gerekmez. `https://localhost`
   sertifikasını tarayıcıda önce kabul edin. İade iyzico üye işyeri panelinden yapılır.
 
+## Yedekleme
+
+`backup` servisi her gece 03:00'te (Europe/Istanbul) veritabanının tam yedeğini `pg_dump` ile
+`./yedekler/eserlisans_YYYY-MM-DD_SSDD.dump` dosyasına yazar ve 7 günden eski yedekleri siler. `yedekler/` klasörü
+git'e eklenmez. Yedekler kişisel veri içerir; dosyalar yalnızca sahibine okunur.
+
+```bash
+docker compose logs backup                                  # sonraki yedek zamanı ve alınan yedekler
+docker compose exec backup sh /yedekle.sh --simdi           # hemen yedek al
+scripts/yedekten_geri_yukle.sh yedekler/<dosya>.dump --sil  # geri yükleme denemesi
+```
+
+Geri yükleme betiği yedeği **ayrı, geçici** bir veritabanına (`eserlisans_geri_<zaman>`) yükler. Ana veritabanına
+dokunmaz. Her tablonun satır sayısını ana veritabanıyla karşılaştırır ve süreyi yazar. `--sil` verilirse geçici
+veritabanı sonunda silinir. Yedek alındıktan sonra yazılan satırlar fark olarak görünür.
+
+**Sunucu dışı kopya (elle, NFR-EMN-1):** otomatik değildir. Proje ekibinden biri her gün en yeni yedeği sunucu
+dışına kopyalar:
+
+1. Yedeği sunucudan bilgisayara indirin: `scp <kullanici>@<sunucu>:EserLisans/yedekler/eserlisans_<tarih>.dump .`
+2. Dosyayı yalnızca proje ekibiyle paylaşılmış Google Drive klasörüne yükleyin. Bağlantıyla paylaşmayın; dosya
+   kişisel veri içerir.
+3. Drive'da 7 günden eski kopyaları silin.
+
+Geri yüklenen veritabanını ana veritabanının yerine koymak (gerçek felaket kurtarma) elle yapılır ve henüz
+denenmedi ([`docs/EKSIKLER.md`](docs/EKSIKLER.md) 0.8). Ölçülen süreler: [`docs/olcum-sonuclari.md`](docs/olcum-sonuclari.md).
+
 ## Testler
 
 | Test | Komut | Son sonuç (21.12.2026) |
@@ -291,9 +323,12 @@ backend/                 FastAPI arka uç (Python 3.13)
   tests/                 pytest testleri; fixtures/iyzico: maskelenmiş canlı sandbox yanıtları
 frontend/                React + TypeScript + Vite; Dockerfile ve nginx.conf
 scripts/uctan_uca_test.py  çalışan sisteme uçtan uca duman testi
-docs/                    eksikler raporu, veritabanı tasarımı, inceleme raporları
+scripts/yedekle.sh       gece yedeği (backup servisi); yedekten_geri_yukle.sh: geri yükleme denemesi
+scripts/olcum/           Lighthouse, yük testi ve 10.000 eserde arama ölçümü
+docs/                    eksikler raporu, ölçüm sonuçları, veritabanı tasarımı, inceleme raporları
 .github/workflows/       her pull request'te çalışan testler
-docker-compose.yml       tam sistem (db, migrate, backend, scheduler, web)
+docker-compose.yml       tam sistem (db, migrate, backend, scheduler, web, backup)
+yedekler/                veritabanı yedekleri (git'e eklenmez)
 ```
 
 **Çalışma düzeni:** her iş bir Jira görevidir (`ESL-12` gibi); dal görev anahtarıyla açılır
@@ -308,8 +343,13 @@ Ayrıntı ve tam liste: [`docs/EKSIKLER.md`](docs/EKSIKLER.md) (bölüm 0.3, 0.4
   gösterilmez; yazarın onay listesi yalnızca bekleyenlere süzülmez.
 - **Kayıt ve rapor:** kullanım raporu mesajları isterlerle birebir değil; işlem geçmişi olay listesi Tablo 32'ye
   göre bütünüyle denetlenmedi.
-- **Performans:** başlık araması uygulamada yapılır (pg_trgm dizini yok); büyük katalogda risk. UI-9, UI-10 ve
-  NFR-PER-1 (Lighthouse) ölçümleri yapılmadı; pilot sunucusunda ölçülmeli.
+- **Performans** ([ölçüm sonuçları](docs/olcum-sonuclari.md); geliştirici bilgisayarında, pilot sunucusunda değil):
+  - Lighthouse LCP ≤ 565 ms ve erişilebilirlik 100 (NFR-PER-1, NFR-KAL-3).
+  - 20 eşzamanlı kullanıcıda API p95 ≈ 200 ms.
+  - Karşılanmayan 1: aynı anda 20 girişte p95 0,7–2,2 sn. Argon2 parola özeti bilinçli olarak yavaştır.
+  - Karşılanmayan 2: 10.000 eserde arama 575–767 ms (NFR-PER-3: < 500 ms). Arama bütün eserleri yükleyip
+    Python'da süzer; `pg_trgm` dizini var ama kullanılmıyor.
+  - UI-10 (360 px) ve elle WCAG denetimi yapılmadı.
 - **Tek arka uç süreci:** giriş hız sınırı (5 dakikada 10 deneme) süreç belleğinde tutulur; bu yüzden backend tek
   uvicorn süreciyle çalışır ve yeniden başlayınca sayaçlar sıfırlanır. Pilot ölçeği (20 eşzamanlı kullanıcı) için
   yeterli; ölçeklemek için paylaşılan sayaç (PostgreSQL ya da Redis) gerekir.
@@ -325,6 +365,7 @@ Ayrıntı ve tam liste: [`docs/EKSIKLER.md`](docs/EKSIKLER.md) (bölüm 0.3, 0.4
 ## Proje belgeleri
 
 - [`docs/EKSIKLER.md`](docs/EKSIKLER.md): isterlere göre eksikler raporu, ölçülen sonuçlar ve açık maddeler
+- [`docs/olcum-sonuclari.md`](docs/olcum-sonuclari.md): performans, erişilebilirlik ve yedekleme ölçümleri
 - [`docs/db/er_diagram.png`](docs/db/er_diagram.png) ([PDF](docs/db/er_diagram.pdf)): varlık-ilişki diyagramı
 - [`docs/db/eserlisans_schema.dbml`](docs/db/eserlisans_schema.dbml): veritabanı şeması (DBML)
 - [`docs/db/karar_ve_kurallar.md`](docs/db/karar_ve_kurallar.md): veritabanı kararları ve iş kuralları
