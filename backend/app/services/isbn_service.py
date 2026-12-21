@@ -121,7 +121,7 @@ def _fetch_google_books(isbn: str) -> dict[str, Any] | None:
         "publisher_name": _tek_satir(info["publisher"])[:200] if info.get("publisher") else None,
         "publication_year": _extract_year(info.get("publishedDate")),
         "language_code": str(info.get("language") or "tr")[:10],
-        "category": str(categories[0])[:100] if categories else None,
+        "category": _tek_satir(categories[0])[:100] if categories else None,
         "raw_payload": info,
     }
 
@@ -148,7 +148,7 @@ def _fetch_open_library(isbn: str) -> dict[str, Any] | None:
         "publisher_name": _tek_satir(publishers[0])[:200] if publishers else None,
         "publication_year": _extract_year(book.get("publish_date")),
         "language_code": "tr",
-        "category": subjects[0][:100] if subjects else None,
+        "category": _tek_satir(subjects[0])[:100] if subjects else None,
         "raw_payload": book,
     }
 
