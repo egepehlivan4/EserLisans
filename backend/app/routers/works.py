@@ -788,8 +788,11 @@ def decide_on_terms(
             f"Yazar {author_user.first_name} {author_user.last_name}, '{work.title}' eseri için "
             f"{terms.version_no}. koşul sürümünde {decision_text}.",
         ]
+        # Tablo 35: "varsa açıklaması" — revizyonda zorunlu, onayda isteğe bağlı (API'de alan var)
+        comment = (payload.comment or "").strip()
+        if comment:
+            lines.append(f"Açıklama: {comment}")
         if is_revision:
-            lines.append(f"Açıklama: {payload.comment.strip()}")
             if payload.proposed_author_share_pct is not None:
                 lines.append(f"Önerilen yazar payı: %{payload.proposed_author_share_pct}")
             if payload.proposed_fee_amount is not None:

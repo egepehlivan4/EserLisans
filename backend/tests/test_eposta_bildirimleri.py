@@ -369,10 +369,11 @@ def test_yazar_onayi_ve_revizyon_yayinevi_kurumsal_adresine(
         _assert_turkish(msg)
 
 
-@pytest.mark.xfail(strict=True, reason="BULGU-1: onayda girilen açıklama yayınevi e-postasına yazılmıyor (Tablo 35: 'varsa açıklaması')")
 def test_yazar_onayinda_aciklama_varsa_e_postada_yer_alir(
     client: TestClient, db_session: Session, approved_publisher_user: User, outbox: Outbox
 ):
+    """BULGU-1: API onayda isteğe bağlı açıklama alır; varsa yayınevine giden e-postada yer alır.
+    Açıklamasız onayda 'Açıklama:' satırı yoktur."""
     w = _two_author_work(client, db_session, approved_publisher_user, approve=False)
     outbox.messages.clear()
     r = client.post(
@@ -381,7 +382,13 @@ def test_yazar_onayinda_aciklama_varsa_e_postada_yer_alir(
     )
     assert r.status_code == 200, r.text
     (msg,) = outbox.find("Yazar kararı")
-    assert "Koşullar uygun, teşekkürler." in _body(msg)
+    assert msg["To"] == CORPORATE
+    assert "koşulları onayladı" in _body(msg) and "Açıklama: Koşullar uygun, teşekkürler." in _body(msg)
+
+    outbox.messages.clear()
+    client.post(f"/api/works/{w.work_id}/terms/{w.terms_id}/decision", headers=w.a2_h, json={"decision": "approved"})
+    (plain,) = outbox.find("Yazar kararı")
+    assert "Açıklama:" not in _body(plain)
 
 
 def test_yeni_lisans_talebi_yazarlara_ve_kurumsal_adrese(
