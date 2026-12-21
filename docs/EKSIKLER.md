@@ -64,7 +64,6 @@ Neden: süre. Kullanıcının belirlediği sıra (Yüksek → M1, M2, M7 → M6 
 | M4 | İşlem geçmişi olay listesi bütünüyle Tablo 32'ye göre denetlenmedi (askıya alma, yeniden açma, davet kabulü, ödeme zaman aşımı eklendi) | 4.10.1 | Düşük |
 | — | Talepte her yazarın kararı adıyla ön yüzde gösterilmiyor (veri API'de var) | 4.8.2 | Düşük |
 | — | Yazarın onay listesi yalnızca bekleyenlere süzülmüyor | 4.4.1 | Düşük |
-| — | Eser araması 10.000 eserde **500 ms'yi aşıyor** (ölçüldü 21.12.2026: p50 575–767 ms, ISBN dahil her sorgu). Neden: `GET /api/works` görünür bütün eserleri yükleyip Python'da süzüyor (`works.py:531`); `ix_works_title_trgm` dizini var ama kullanılmıyor. Bkz. [olcum-sonuclari.md](olcum-sonuclari.md) | 4.5.2, DB-7, NFR-PER-3 | Orta (büyük katalog) |
 | — | NFR-PER-1 ve NFR-KAL-3 yalnızca geliştirici bilgisayarında ölçüldü (karşılıyor: LCP ≤ 565 ms, erişilebilirlik 100); pilot sunucusunda tekrarlanmalı. UI-10 (360 px) ve UI-9'un elle WCAG denetimi yapılmadı | UI-9, UI-10, NFR-PER-1, NFR-KAL-3 | Düşük |
 | — | 20 eşzamanlı girişte p95 728 ms (Mac) / 2.151 ms (2 CPU): argon2id bilinçli olarak yavaş (NFR-GUV-1). Girişten sonraki istekler p95 ≈ 200 ms. Ekip kararı: ister notu ya da pilot sunucusunda ölçüm | NFR-PER-2 | Düşük |
 
@@ -185,8 +184,13 @@ Ayrıntılı tablolar: [olcum-sonuclari.md](olcum-sonuclari.md).
 - **NFR-EMN-2 (denendi):** `scripts/yedekten_geri_yukle.sh` yedeği geçici bir veritabanına yükler ve tablo satır sayılarını ana veritabanıyla karşılaştırır.
   - Gerçek veride: 0,49 sn, 16/16 tablo eşit.
   - 10.000 eserli veride: 0,38 sn.
-  - **Açık:** geri yüklenen veritabanını ana veritabanının yerine koyma (gerçek felaket kurtarma) elle yapılır ve denenmedi.
-- **Ölçümler:** NFR-PER-1, NFR-KAL-3 ve NFR-PER-2 (genel API, p95 ≈ 200 ms) geliştirici bilgisayarında karşılanıyor. NFR-PER-2'de giriş ve NFR-PER-3 karşılanmıyor (0.3).
+  - **Felaket kurtarma (22.12.2026, dal `arama-sql`):** README'deki "Felaket kurtarma" adımları geçici bir compose projesinde denendi. Boş veritabanından sağlıklı backend'e 12 sn sürdü, 16/16 tablo eşit çıktı; ana veritabanına dokunulmadı.
+- **Ölçümler:** NFR-PER-1, NFR-KAL-3 ve NFR-PER-2 (genel API, p95 ≈ 200 ms) geliştirici bilgisayarında karşılanıyor. NFR-PER-2'de giriş karşılanmıyor (0.3).
+- **NFR-PER-3 ve DB-7 (22.12.2026, dal `arama-sql`):** eser araması artık veritabanında yapılıyor.
+  - 10.000 eserde süre 656–767 ms'den 3–45 ms'ye indi (Mac ve 2 CPU).
+  - Normalize başlık üzerinde `pg_trgm` GIN ifade dizini, sıralama için btree ifade dizini; yazar adı `work_authors`/`users` üzerinden, ISBN tam eşleşmeyle (dizin). EXPLAIN ANALYZE çıktısı [olcum-sonuclari.md](olcum-sonuclari.md)'de.
+  - Davranış farkı: `q` ile ISBN'in bir parçası artık eşleşmiyor; yalnızca tam ISBN eşleşiyor (FR-4.5.3).
+  - Davranış farkı: birden çok yazarlı eserde `q`, iki yazarın adına yayılan bir metinle ("Ayşe Yılmaz Mehmet") artık eşleşmiyor; her yazar ayrı aranıyor.
   - Ölçümler Mac ve her container'ı 2 CPU / 4 GB'a sınırlanmış hâlde yapıldı; pilot sunucusu (B2s) değil.
   - Betikler: `scripts/olcum/`.
 

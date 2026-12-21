@@ -251,7 +251,7 @@ git'e eklenmez. Yedekler kişisel veri içerir; dosyalar yalnızca sahibine okun
 
 ```bash
 docker compose logs backup                                  # sonraki yedek zamanı ve alınan yedekler
-docker compose exec backup sh /yedekle.sh --simdi           # hemen yedek al
+docker compose exec backup sh /betikler/yedekle.sh --simdi           # hemen yedek al
 scripts/yedekten_geri_yukle.sh yedekler/<dosya>.dump --sil  # geri yükleme denemesi
 ```
 
@@ -267,8 +267,39 @@ dışına kopyalar:
    kişisel veri içerir.
 3. Drive'da 7 günden eski kopyaları silin.
 
-Geri yüklenen veritabanını ana veritabanının yerine koymak (gerçek felaket kurtarma) elle yapılır ve henüz
-denenmedi ([`docs/EKSIKLER.md`](docs/EKSIKLER.md) 0.8). Ölçülen süreler: [`docs/olcum-sonuclari.md`](docs/olcum-sonuclari.md).
+### Felaket kurtarma (yedekten ana veritabanını geri yükleme)
+
+Ana veritabanı bozulduysa ya da veri kaybolduysa, en yeni sağlam yedek ana veritabanının yerine yüklenir. Mevcut
+veritabanı silinmez, `eserlisans_eski_<tarih>` adıyla kenara alınır. Sunucu sıfırdan kurulduysa önce
+[Hızlı başlangıç](#hızlı-başlangıç) ile sistemi boş hâliyle kurun, yedek dosyasını `yedekler/` klasörüne koyun,
+sonra aynı adımları izleyin.
+
+```bash
+# 1. Uygulamayı durdurun (veritabanı açık kalır; web bu sırada 502 döner)
+docker compose stop backend scheduler backup
+# 2. Mevcut veritabanını silmeden kenara alın
+docker compose exec db psql -U eserlisans -d postgres -c "ALTER DATABASE eserlisans RENAME TO eserlisans_eski_$(date +%Y%m%d_%H%M)"
+# 3. Boş veritabanı oluşturup yedeği yükleyin
+docker compose exec db createdb -U eserlisans eserlisans
+docker compose exec -T db pg_restore -U eserlisans -d eserlisans --no-owner --no-privileges --exit-on-error < yedekler/<dosya>.dump
+# 4. Başlatın: migrate şema geçişlerini tamamlar ve uygulama rolünün yetkilerini yeniden verir
+docker compose up -d
+```
+
+Sonra `docker compose ps` ile servislerin sağlıklı olduğunu ve `docker compose logs migrate` ile hata olmadığını
+denetleyin, yönetici hesabıyla giriş yapın. Her şey doğruysa eski veritabanını silin:
+`docker compose exec db dropdb -U eserlisans eserlisans_eski_<tarih>`.
+
+Bu adımlar 22.12.2026'da ayrı, geçici bir compose projesinde denendi; ana veritabanına dokunulmadı:
+
+- Boş sistem kuruldu, eski veritabanı kenara alındı ve gerçek yedek yüklendi.
+- 16 tablonun satır sayıları ana sistemle eşit çıktı.
+- Uygulama rolü okuyabildi; arama ve talep listesi çalıştı.
+- Boş veritabanından sağlıklı backend'e 12 sn sürdü.
+- Denemede 4. adımda yalnızca `migrate` ve `backend` başlatıldı; zamanlayıcı gerçek verinin kopyasıyla e-posta
+  göndermesin diye çalıştırılmadı.
+
+Ayrıntı: [`docs/olcum-sonuclari.md`](docs/olcum-sonuclari.md).
 
 ## Testler
 
@@ -347,8 +378,8 @@ Ayrıntı ve tam liste: [`docs/EKSIKLER.md`](docs/EKSIKLER.md) (bölüm 0.3, 0.4
   - Lighthouse LCP ≤ 565 ms ve erişilebilirlik 100 (NFR-PER-1, NFR-KAL-3).
   - 20 eşzamanlı kullanıcıda API p95 ≈ 200 ms.
   - Karşılanmayan 1: aynı anda 20 girişte p95 0,7–2,2 sn. Argon2 parola özeti bilinçli olarak yavaştır.
-  - Karşılanmayan 2: 10.000 eserde arama 575–767 ms (NFR-PER-3: < 500 ms). Arama bütün eserleri yükleyip
-    Python'da süzer; `pg_trgm` dizini var ama kullanılmıyor.
+  - 10.000 eserde arama 3–45 ms (NFR-PER-3: < 500 ms). Arama veritabanında yapılır; normalize başlık üzerindeki
+    `pg_trgm` GIN dizini ve ISBN dizini kullanılır.
   - UI-10 (360 px) ve elle WCAG denetimi yapılmadı.
 - **Tek arka uç süreci:** giriş hız sınırı (5 dakikada 10 deneme) süreç belleğinde tutulur; bu yüzden backend tek
   uvicorn süreciyle çalışır ve yeniden başlayınca sayaçlar sıfırlanır. Pilot ölçeği (20 eşzamanlı kullanıcı) için

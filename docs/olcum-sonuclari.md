@@ -1,6 +1,6 @@
 # Performans, erişilebilirlik ve yedekleme ölçümleri
 
-**Tarih:** 21.12.2026. Kod: `main` 9520aed ve `yedek-ve-olcum` branch'inin betikleri.
+**Tarih:** 21.12.2026; NFR-PER-3 yeniden ölçümü ve felaket kurtarma denemesi 22.12.2026, `arama-sql` branch'i. İlk ölçümler: `main` 9520aed ve `yedek-ve-olcum` branch'inin betikleri.
 
 **Ölçen:** proje ekibi, `scripts/olcum/` ve `scripts/yedekten_geri_yukle.sh` ile.
 
@@ -14,9 +14,9 @@
 | NFR-KAL-3 | Lighthouse erişilebilirlik ≥ 90 | 100 / 100 / 100 | 100 / 100 / 100 | Karşılıyor |
 | NFR-PER-2 | 20 eşzamanlı kullanıcıda dış servise gitmeyen isteklerin %95'i < 500 ms | p95 210 ms | p95 197 ms | Karşılıyor (genel API) |
 | NFR-PER-2 (giriş) | aynı | 20 eşzamanlı girişte p95 728 ms | p95 2.151 ms | **Karşılamıyor** (argon2, aşağıda) |
-| NFR-PER-3 | 10.000 eserde arama < 500 ms | p50 656–767 ms | p50 575–675 ms | **Karşılamıyor** |
+| NFR-PER-3 | 10.000 eserde arama < 500 ms | Önce p50 656–767 ms; **sonra 3–44 ms** | Önce 575–675 ms; **sonra 3–45 ms** | Karşılıyor (`arama-sql` ile) |
 | NFR-EMN-1 | Her gece 03:00 tam yedek, 7 gün saklama, sunucu dışı kopya | — | — | Servis eklendi. Sunucu dışı kopya elle alınır (README). |
-| NFR-EMN-2 | Geri yükleme < 2 saat, pilottan önce bir kez denenmeli | 0,49 sn (gerçek veri), 0,38 sn (10.000 eser) | — | Denendi, karşılıyor |
+| NFR-EMN-2 | Geri yükleme < 2 saat, pilottan önce bir kez denenmeli | Geçici DB'ye 0,49 sn (gerçek veri), 0,38 sn (10.000 eser); felaket kurtarma 12 sn | — | Denendi, karşılıyor |
 
 ## Makine ve yöntem
 
@@ -78,19 +78,66 @@ Değerlendirme: giriş dış servise gitmediği için NFR-PER-2 kapsamında say�
 
 ## NFR-PER-3: 10.000 eserde arama
 
-Geçici veritabanında 10.028 eser vardı, 10.020'si alıcıya görünür. Süreler ms cinsinden.
+Geçici veritabanında 10.028 eser vardı, 10.020'si alıcıya görünür. Süreler uç noktanın toplam süresidir (ms; süreç içinde, Nginx hariç). "Önce" 21.12.2026'da `main` 9520aed ile, "sonra" 22.12.2026'da `arama-sql` ile ölçüldü.
 
-| Sorgu | Sonuç | Mac p50 / p95 | 2 CPU p50 / p95 |
-|---|---|---|---|
-| Liste (filtresiz, ilk 50) | 50 | 722 / 746 | 636 / 667 |
-| Kelime: `deniz` | 50 | 672 / 829 | 603 / 629 |
-| Türkçe kelime: `şiirler` | 50 | 666 / 732 | 598 / 619 |
-| Yazar soyadı | 50 | 667 / 704 | 596 / 619 |
-| ISBN (tam) | 1 | 656 / 685 | 578 / 608 |
-| Sonuçsuz: `zzzyok` | 0 | 658 / 740 | 575 / 604 |
-| En çok sonuç (`limit=200`) | 200 | 767 / 792 | 675 / 695 |
+| Sorgu | Sonuç | Önce, Mac p50 / p95 | Önce, 2 CPU p50 / p95 | **Sonra, Mac p50 / p95** | **Sonra, 2 CPU p50 / p95** |
+|---|---|---|---|---|---|
+| Liste (filtresiz, ilk 50) | 50 | 722 / 746 | 636 / 667 | **14 / 17** | **14 / 16** |
+| Kelime: `deniz` | 50 | 672 / 829 | 603 / 629 | **18 / 23** | **17 / 18** |
+| Türkçe kelime: `şiirler` | 50 | 666 / 732 | 598 / 619 | **17 / 19** | **18 / 22** |
+| Yazar soyadı | 50 | 667 / 704 | 596 / 619 | **20 / 22** | **20 / 21** |
+| ISBN (tam) | 1 | 656 / 685 | 578 / 608 | **5 / 5** | **5 / 5** |
+| Sonuçsuz: `zzzyok` | 0 | 658 / 740 | 575 / 604 | **3 / 3** | **3 / 3** |
+| En çok sonuç (`limit=200`) | 200 | 767 / 792 | 675 / 695 | **44 / 51** | **45 / 47** |
 
-**Neden:** `GET /api/works`, alıcıya görünen bütün eserleri yayınevi, yazar ve koşullarıyla birlikte yükler (`backend/app/routers/works.py:531`). Türkçe karakter duyarlı süzme ve sıralama Python'da yapılır (`works.py:539`, `works.py:570`). Bu yüzden süre sorgudan bağımsızdır ve eser sayısıyla büyür; tam ISBN araması da aynı sürede döner. Düzeltme kod değişikliği ister: süzmeyi veritabanında yapmak, örneğin normalize edilmiş başlık sütunu + `pg_trgm` dizini ve veritabanında `LIMIT`. Bu ölçüm kodu değiştirmedi; madde EKSIKLER.md'de açık.
+**Önceki neden:** `GET /api/works` alıcıya görünen bütün eserleri ilişkileriyle yükleyip Python'da süzüp sıralıyordu.
+
+**Değişiklik (`arama-sql`):** arama veritabanında yapılıyor.
+
+- **Normalize fonksiyonu:** `eserlisans_normalize(text)` Python'daki `normalize_turkish` ile aynı kuralları uygular (İ→i, I→ı, küçük harf, NFKD, aksanları at, ı/ç/ğ/ö/ş/ü/â/î/û katlama). Eşitliği PostgreSQL testi denetler. Ayrı arama sütunu yok (DB-7).
+- **Başlık:** normalize başlık üzerinde `pg_trgm` GIN ifade dizini (`ix_works_title_norm_trgm`).
+- **Sıralama:** başlığa göre sıralama ve LIMIT için btree ifade dizini (`ix_works_title_norm_sirala`, `COLLATE "C"`).
+- **Yazar adı:** `work_authors`/`users` üzerinden aranır.
+- **ISBN:** benzersiz dizinle tam eşleşir.
+- **Sınır:** veritabanında 50/200.
+
+Kalan süre çoğunlukla 50/200 eserin yanıta dönüştürülmesidir; veritabanı süresi 0,1–6 ms (aşağıda).
+
+### EXPLAIN ANALYZE (10.000 eser, Mac)
+
+`arama_10k.py` uç noktanın gönderdiği sorguyu parametreleriyle yakalayıp `EXPLAIN (ANALYZE, BUFFERS)` ile çalıştırır. PostgreSQL fonksiyonu gövdesiyle açar; dizin koşulunda bu yüzden `btrim(translate(...))` görünür.
+
+| Sorgu | Kullanılan dizin | Veritabanı süresi (Mac / 2 CPU) |
+|---|---|---|
+| Liste (filtresiz) | `Index Scan using ix_works_title_norm_sirala`: sıralama yok, ilk 50 satırda durur | 0,16 / 0,15 ms |
+| Kelime `deniz` | `Bitmap Index Scan on ix_works_title_norm_trgm` (333 satır) + `ix_work_authors_author_id` | 2,4 / 2,5 ms |
+| Kelime `şiirler` | `Bitmap Index Scan on ix_works_title_norm_trgm` (420 satır) | 2,9 / 3,1 ms |
+| Yazar soyadı | `Bitmap Index Scan on ix_work_authors_author_id` (2.004 satır) | 6,0 / 6,2 ms |
+| ISBN (tam) | `Index Scan using uq_works_isbn`, `Index Cond: (isbn = '9789900006219')` | 0,84 / 1,0 ms |
+| Sonuçsuz | `Bitmap Index Scan on ix_works_title_norm_trgm` (0 satır) | 0,10 / 0,15 ms |
+| `limit=200` | `Index Scan using ix_works_title_norm_sirala` | 0,55 / 0,52 ms |
+
+Örnek plan, `q=deniz` (gerçek çıktı; normalize ifadesi `NORM(...)` diye kısaltıldı, tampon satırları çıkarıldı):
+
+```
+Limit (actual time=2.386..2.392 rows=50)
+  ->  Sort  Sort Key: NORM(works.title) COLLATE "C", works.id   Sort Method: top-N heapsort
+        ->  Hash Semi Join (rows=333)   Hash Cond: (works.publisher_org_id = users.organization_id)   -- yayınevi askıda değil
+              ->  Hash Join (rows=333)   Hash Cond: (works.id = works_1.id)
+                    ->  Seq Scan on works (rows=10020)   Filter: (status = 'licensable')               -- 0,54 ms
+                    ->  Hash -> HashAggregate (rows=333)   Group Key: works_1.id                      -- UNION
+                          ->  Append
+                                ->  Bitmap Heap Scan on works works_1 (rows=333)
+                                      ->  Bitmap Index Scan on ix_works_title_norm_trgm (rows=333)
+                                            Index Cond: (NORM(title) ~~ '%deniz%')
+                                ->  Nested Loop (rows=0)                                              -- yazar adı
+                                      ->  Seq Scan on users users_1 (rows=4)   Filter: NORM(ad soyad Yazar ID) ~~ '%deniz%'
+                                      ->  Bitmap Index Scan on ix_work_authors_author_id
+              ->  Hash -> Seq Scan on users (rows=5)   Filter: is_active AND role = 'publisher_staff'
+Execution Time: 2.426 ms
+```
+
+Aramalarda dış `works` taraması bir sıralı taramadır (10.020 satır, yaklaşık 0,5 ms). Bu tarama aday kümesini durum ve yayınevi süzgeciyle birleştirir; eşleşmeyi bulan kısım dizinlerdir. `users` tablosu küçük olduğu için sıralı taranır.
 
 ## NFR-EMN-1 ve NFR-EMN-2: yedekleme ve geri yükleme
 
@@ -101,11 +148,30 @@ Geçici veritabanında 10.028 eser vardı, 10.020'si alıcıya görünür. Süre
 
 Yöntem:
 
-1. `docker compose exec backup sh /yedekle.sh --simdi` ile yedek alındı.
+1. `docker compose exec backup sh /betikler/yedekle.sh --simdi` ile yedek alındı.
 2. `scripts/yedekten_geri_yukle.sh yedekler/<dosya> --sil` ile geçici bir veritabanına yüklendi.
 3. Her tablonun `count(*)` değeri ana veritabanıyla karşılaştırıldı, sonra geçici veritabanı silindi.
 
 Ana veritabanına yazılmadı. 2 saatlik hedefin çok altında; veri büyüdükçe süre artar, pilotta yeniden denenmeli.
+
+### Felaket kurtarma denemesi (22.12.2026)
+
+README'deki "Felaket kurtarma" adımları ayrı ve geçici bir compose projesinde (`-p eserlisans-fk`) denendi. Projenin kendi veritabanı birimi vardı ve dışa portu açılmadı; ana sisteme dokunulmadı.
+
+1. Geçici sistem boş hâliyle kuruldu (`db`, `migrate`, `backend`).
+2. Backend durduruldu, veritabanı `eserlisans_eski_<tarih>` adıyla kenara alındı.
+3. Boş veritabanı oluşturuldu ve ana sistemin en yeni yedeği `pg_restore --no-owner --no-privileges` ile yüklendi.
+4. `migrate` ve `backend` başlatıldı. Zamanlayıcı ve web, gerçek verinin kopyasıyla e-posta ya da iyzico sorgusu çıkmasın diye başlatılmadı.
+
+| Ölçüm | Sonuç |
+|---|---|
+| Boş veritabanı oluşturma → backend sağlıklı | 12 sn |
+| Alembic sürümü | `a1c3e5f70008` (head) |
+| Tablo satır sayıları | 16 tablonun hepsi ana sistemle eşit |
+| Uygulama rolü (`eserlisans_app`) ile okuma | 28 eser; `GET /api/works?q=istanbul` 200, `GET /api/license-requests` 200 |
+| Eski veritabanı | `eserlisans_eski_20261222_0002` olarak duruyordu |
+
+Deneme sonunda geçici proje kendi container, birim ve imajlarıyla silindi (`down -v --rmi local`).
 
 ## Yeniden çalıştırma
 
@@ -124,7 +190,7 @@ cd scripts/olcum && npm install && node lighthouse.mjs && cd ../..
 backend/.venv/bin/python scripts/olcum/yuk_testi.py
 
 # 10.000 eserde arama (önce bir yedek gerekir)
-docker compose exec backup sh /yedekle.sh --simdi
+docker compose exec backup sh /betikler/yedekle.sh --simdi
 scripts/olcum/arama_10k.sh
 
 # Yedekten geri yükleme denemesi
