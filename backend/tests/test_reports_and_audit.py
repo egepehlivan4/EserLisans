@@ -290,6 +290,88 @@ def test_admin_sees_no_business_data(
     assert accepted["new_value"]["fee_amount"] == "10000.00"
 
 
+def test_admin_audit_log_hides_free_text_but_keeps_record_facts(
+    client: TestClient,
+    db_session: Session,
+    approved_publisher_user: User,
+    admin_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """FR-4.10.5, BR-10: yönetici işlem geçmişinde kullanıcıların yazdığı serbest metinleri (ret gerekçesi,
+    revizyon açıklaması, kullanılamaz gerekçesi, model adı...) [gizli] görür. İşlem türü, işlemi yapan,
+    zaman, kayıt türü/numarası, durumlar, eser başlığı ve ISBN görünür; kendi askıya alma gerekçesi görünür."""
+    from datetime import datetime, timezone
+
+    from app.core.security import hash_password
+    from app.models.enums import UserRole
+
+    isbn = "9780262033848"
+    req_id, license_id, pub_h, auth_h, lic_h = _activate_paid_license(
+        client, db_session, approved_publisher_user, monkeypatch, isbn=isbn
+    )
+    work_id = client.get(f"/api/license-requests/{req_id}", headers=lic_h).json()["work_id"]
+
+    other = User(
+        email="gizli.alici@nlp.com", password_hash=hash_password("Alici123!"), first_name="Gizli",
+        last_name="Alıcı", role=UserRole.LICENSEE, is_active=True,
+        privacy_notice_accepted_at=datetime.now(timezone.utc),
+    )
+    db_session.add(other)
+    db_session.commit()
+    other_h = auth_headers(client, other.email, "Alici123!")
+    rejected = client.post("/api/license-requests", headers=other_h, json={
+        "work_id": work_id, "intended_use": "academic_noncommercial",
+        "purpose_description": "GIZLI-AMAC ile yazılmış kullanım amacı açıklaması.",
+    }).json()["id"]
+    assert client.post(f"/api/license-requests/{rejected}/decision", headers=auth_h,
+                       json={"decision": "rejected", "comment": "GIZLI-RET-GEREKCESI"}).status_code == 200
+    assert client.post(f"/api/licenses/{license_id}/usage-reports", headers=lic_h, json={
+        "usage_type": "fine_tuning", "period_start": date.today().isoformat(),
+        "period_end": (date.today() + timedelta(days=10)).isoformat(), "model_name": "GIZLI-MODEL-ADI",
+        "description": "GIZLI-KULLANIM-ACIKLAMASI ile yazılmış beyan.", "declaration_accepted": True,
+    }).status_code == 201
+    new_terms = client.post(f"/api/works/{work_id}/terms", headers=pub_h, json={
+        "permission_level": "commercial_included", "fee_amount": "10000.00", "duration_months": 12,
+        "author_share_pct": "60", "publisher_share_pct": "40", "revision_note": "GIZLI-REVIZYON-NOTU",
+    })
+    assert new_terms.status_code == 201
+    terms_id = new_terms.json()["current_terms"]["id"]
+    assert client.post(f"/api/works/{work_id}/terms/{terms_id}/decision", headers=auth_h, json={
+        "decision": "revision_requested", "comment": "GIZLI-REVIZYON-ACIKLAMASI",
+    }).status_code == 200
+    assert client.post(f"/api/works/{work_id}/mark-unavailable", headers=auth_h,
+                       json={"reason": "GIZLI-KULLANILAMAZ-GEREKCESI"}).status_code == 200
+    admin_h = auth_headers(client, admin_user.email, "AdminSifre123!")
+    assert client.post(f"/api/admin/accounts/{other.id}/suspend", headers=admin_h,
+                       json={"reason": "Yönetici gerekçesi: kural ihlali"}).status_code == 200
+
+    logs = client.get("/api/audit-logs?limit=500", headers=admin_h).json()
+    flat = str([(r["old_value"], r["new_value"]) for r in logs])
+    assert "GIZLI-" not in flat
+    by_action = {r["action"]: r for r in logs}
+    assert by_action["license_request.author_rejected"]["new_value"]["comment"] == "[gizli]"
+    assert by_action["license_request.author_rejected"]["new_value"]["status"] == "rejected"
+    assert by_action["work.terms_revision_requested"]["new_value"]["comment"] == "[gizli]"
+    assert by_action["work.marked_unavailable"]["new_value"]["reason"] == "[gizli]"
+    assert by_action["usage_report.submitted"]["new_value"]["model_name"] == "[gizli]"
+    # Kayıt bilgileri görünür
+    created = by_action["work.created"]
+    assert created["new_value"]["isbn"] == isbn and created["new_value"]["title"] == "Türkçe Büyük Dil Modelleri"
+    for row in logs:
+        assert row["action"] and row["entity_type"] and row["occurred_at"]
+    rej = by_action["license_request.author_rejected"]
+    assert rej["entity_id"] == str(rejected) and rej["actor_user_id"] is not None
+    # Yöneticinin kendi yazdığı askıya alma gerekçesi görünür
+    assert by_action["user.suspended"]["new_value"]["reason"] == "Yönetici gerekçesi: kural ihlali"
+    # Veritabanı değişmez (FR-4.10.4); yazar kendi işleminde gerekçesini görmeye devam eder
+    stored = db_session.scalar(select(AuditLog).where(AuditLog.action == "license_request.author_rejected"))
+    assert stored.new_value["comment"] == "GIZLI-RET-GEREKCESI"
+    own = client.get("/api/audit-logs", headers=auth_h).json()
+    assert next(r for r in own if r["action"] == "license_request.author_rejected")["new_value"]["comment"] == (
+        "GIZLI-RET-GEREKCESI"
+    )
+
+
 def test_usage_reports_in_date_order_and_counted_in_request_list(
     client: TestClient,
     db_session: Session,
