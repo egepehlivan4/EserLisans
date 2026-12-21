@@ -156,7 +156,8 @@ class FakeIyzico:
         self.init_bodies: list[str] = []
         self.retrieve_calls = 0
         self.init_mode = "ok"  # ok | down | bad_signature | failure
-        self.retrieve_mode = "success"  # success | decline | decline_unsigned | threeds | unpaid | down
+        self.retrieve_mode = "success"  # success | decline | threeds | unpaid | system_error | http500 | down
+        self.sign_after_tamper = False  # True: değişiklik imzadan önce (yalnızca bağlama denetimi yakalar)
         self.decline_code = "10051"
         self.tamper: dict = {}  # imzalandıktan sonra değiştirilecek alanlar
         self.sign_key = SECRET
@@ -188,12 +189,23 @@ class FakeIyzico:
             raise httpx.ConnectError("yok", request=request)
         token = body["token"]
         init = self.initialized[token]
+        # Canlı sandbox biçimleri (tests/fixtures/iyzico): ret ve hata yanıtları imzasız
         if self.retrieve_mode == "unpaid":
-            return httpx.Response(200, json={"status": "failure", "errorCode": "5122", "token": token})
-        if self.retrieve_mode == "decline_unsigned":
             return httpx.Response(200, json={
-                "status": "failure", "errorCode": self.decline_code, "errorMessage": "red",
-                "paymentStatus": "FAILURE", "token": token,
+                "status": "failure", "errorCode": "5122", "errorMessage": "Gönderilen tokena ait ödeme bilgisi bulunamadı",
+                "conversationId": init["conversationId"], **self.tamper,
+            })
+        if self.retrieve_mode == "system_error":
+            return httpx.Response(200, json={"status": "failure", "errorCode": "1", "errorMessage": "Sistem hatası",
+                                             "conversationId": init["conversationId"]})
+        if self.retrieve_mode == "http500":
+            return httpx.Response(500, json={"status": "failure", "errorCode": "5122",
+                                             "conversationId": init["conversationId"]})
+        if self.retrieve_mode == "decline":
+            return httpx.Response(200, json={
+                "status": "failure", "errorCode": self.decline_code, "errorMessage": "Kart limiti yetersiz",
+                "paymentStatus": "FAILURE", "paymentId": "39471191", "basketId": init["basketId"],
+                "conversationId": init["conversationId"], "token": token, **self.tamper,
             })
         resp = {
             "status": "success", "paymentStatus": "SUCCESS", "paymentId": "22004455",
@@ -201,18 +213,18 @@ class FakeIyzico:
             "price": float(init["price"]), "paidPrice": float(init["paidPrice"]), "token": token,
             "fraudStatus": self.fraud_status,
         }
-        if self.retrieve_mode == "decline":
-            resp.update(paymentStatus="FAILURE", errorCode=self.decline_code, errorMessage="red")
         if self.retrieve_mode == "threeds":
             resp.update(paymentStatus="INIT_THREEDS")
+        if self.sign_after_tamper:
+            resp.update(self.tamper)
         # Belgedeki sıra, üretim yardımcısı kullanılmadan; fiyatlar sondaki sıfırlar atılarak
         plain = lambda v: format(Decimal(str(v)).normalize(), "f")  # noqa: E731
         text = ":".join([resp["paymentStatus"], resp["paymentId"], resp["currency"], resp["basketId"],
-                         resp["conversationId"], plain(resp["paidPrice"]), plain(resp["price"]), token])
+                         resp["conversationId"], plain(resp["paidPrice"]), plain(resp["price"]), resp["token"]])
         resp["signature"] = _hex(text, self.sign_key)
-        resp.update(self.tamper)
+        if not self.sign_after_tamper:
+            resp.update(self.tamper)
         return httpx.Response(200, text=json.dumps(resp))
-
 
 @pytest.fixture()
 def fake_iyzico(monkeypatch: pytest.MonkeyPatch) -> FakeIyzico:
@@ -230,8 +242,9 @@ def fake_iyzico(monkeypatch: pytest.MonkeyPatch) -> FakeIyzico:
         lambda: iyz.IyzicoClient(API_KEY, SECRET, transport=httpx.MockTransport(fake.handler)),
     )
     fake.emails = []
-    monkeypatch.setattr(licensing_router, "send_transactional_email",
-                        lambda to_email, subject, body: fake.emails.append((to_email, subject)))
+    capture = lambda to_email, subject, body: fake.emails.append((to_email, subject))  # noqa: E731
+    monkeypatch.setattr(licensing_router, "send_transactional_email", capture)
+    monkeypatch.setattr(payments_iyzico, "send_transactional_email", capture)
     return fake
 
 
@@ -388,22 +401,6 @@ def test_callback_basarili_tek_islemde_aktif_ve_ikinci_geri_donus_yeni_kayit_acm
     assert len([s for _, s in fake_iyzico.emails if s.startswith("Lisansınız aktifleşti")]) == 1
 
 
-def test_callback_red_failed_neden_ve_yeniden_deneme(client, db_session, fake_iyzico, awaiting):
-    req_id, lic_h = awaiting
-    payment_id = _init(client, req_id, lic_h).json()["payment"]["id"]
-    fake_iyzico.retrieve_mode = "decline"
-    r = _callback(client, f"tok-ODEME-{payment_id}")
-    assert r.headers["location"] == f"{APP_URL}/buyer?odeme=basarisiz&talep={req_id}&neden=insufficient_funds"
-    assert _status(client, req_id, lic_h) == "awaiting_payment"
-    assert _counts(db_session) == (1, 0, 0)
-    # FR-4.7.10: alıcı yeniden deneyebilir
-    fake_iyzico.retrieve_mode = "success"
-    retry = _init(client, req_id, lic_h, key="iyz-anahtar-0002").json()
-    assert retry["payment"]["status"] == "pending"
-    _callback(client, f"tok-ODEME-{retry['payment']['id']}")
-    assert _status(client, req_id, lic_h) == "active"
-
-
 def _payment_status(db, payment_id: int) -> str:
     from app.models.payments import Payment
 
@@ -411,23 +408,81 @@ def _payment_status(db, payment_id: int) -> str:
     return db.get(Payment, payment_id).status.value
 
 
+def _expire_pages(monkeypatch, *, stale: bool = True) -> None:
+    """Sayfa geçerliliğini (ve istenirse token süresini) şimdiden doldurur."""
+    from datetime import timedelta
+
+    from app.routers import payments_iyzico
+
+    monkeypatch.setattr(payments_iyzico, "PAGE_VALID_FOR", timedelta(seconds=-1))
+    if stale:
+        monkeypatch.setattr(payments_iyzico, "PENDING_STALE_AFTER", timedelta(seconds=-1))
+
+
+def test_reddedilen_kart_sayfa_acikken_kesin_degil_ayni_sayfaya_donulur(
+    client, db_session, fake_iyzico, awaiting, monkeypatch
+):
+    """Canlı gözlem: iyzico reddi kendi sayfasında gösterir, geri dönüş göndermez, aynı sayfada başka
+    kartla denenebilir. Alıcı geri tuşuyla dönüp yeniden "öde" derse aynı sayfaya gider (yeni ödeme
+    açılmaz). Token süresi dolunca eski ödeme "yetersiz bakiye" ile kapanır, yeni deneme açılır."""
+    req_id, lic_h = awaiting
+    first = _init(client, req_id, lic_h).json()
+    fake_iyzico.retrieve_mode = "decline"
+    again = _init(client, req_id, lic_h, key="iyz-anahtar-0002")
+    assert again.status_code == 200 and again.json()["payment_page_url"] == first["payment_page_url"]
+    assert _payment_status(db_session, first["payment"]["id"]) == "pending" and _counts(db_session)[0] == 1
+    assert _status(client, req_id, lic_h) == "awaiting_payment"
+
+    _expire_pages(monkeypatch)
+    retry = _init(client, req_id, lic_h, key="iyz-anahtar-0003").json()
+    assert retry["payment"]["id"] != first["payment"]["id"] and retry["payment"]["status"] == "pending"
+    from app.models.payments import Payment
+
+    db_session.expire_all()
+    old = db_session.get(Payment, first["payment"]["id"])
+    assert old.status.value == "failed" and old.failure_reason.value == "insufficient_funds"
+    # Aynı anda yalnızca bir bekleyen ödeme
+    pending = [p for p in db_session.query(Payment).all() if p.status.value == "pending"]
+    assert [p.id for p in pending] == [retry["payment"]["id"]]
+    fake_iyzico.retrieve_mode = "success"
+    _callback(client, f"tok-ODEME-{retry['payment']['id']}")
+    assert _status(client, req_id, lic_h) == "active"
+
+
+def test_sayfa_gecerliligi_dolunca_ayni_sayfa_verilmez(client, db_session, fake_iyzico, awaiting, monkeypatch):
+    """25-35 dk arası: sayfa ölmek üzere, yeni sayfa da açılmaz (eskisi henüz kesinleşmedi)."""
+    from app.routers import payments_iyzico
+
+    req_id, lic_h = awaiting
+    _init(client, req_id, lic_h)
+    _expire_pages(monkeypatch, stale=False)
+    fake_iyzico.retrieve_mode = "unpaid"
+    replay = _init(client, req_id, lic_h).json()
+    assert replay["idempotent_replay"] is True and replay["payment_page_url"] is None
+    other = _init(client, req_id, lic_h, key="iyz-anahtar-0002")
+    assert other.status_code == 409 and other.json()["detail"] == payments_iyzico.PENDING_EXISTS_MESSAGE
+
+
 @pytest.mark.parametrize(
     "change",
     [
         {"sign_key": "baska-gizli-anahtar"},
-        {"tamper": {"price": 1.0, "paidPrice": 1.0}},
-        {"tamper": {"basketId": "TALEP-999"}},
-        {"tamper": {"conversationId": "ODEME-999"}},
-        {"tamper": {"currency": "USD"}},
-        {"tamper": {"token": "tok-baska"}},
+        # Aşağıdakiler imzadan ÖNCE değiştirilir: imza geçerli, yalnızca bağlama denetimi yakalar
+        {"sign_after_tamper": True, "tamper": {"price": 1.0, "paidPrice": 1.0}},
+        {"sign_after_tamper": True, "tamper": {"basketId": "TALEP-999"}},
+        {"sign_after_tamper": True, "tamper": {"conversationId": "ODEME-999"}},
+        {"sign_after_tamper": True, "tamper": {"currency": "USD"}},
+        {"sign_after_tamper": True, "tamper": {"token": "tok-baska"}},
     ],
 )
-def test_dogrulanamayan_basari_lisans_acmaz_ve_beklemede_kalir(
+def test_dogrulanamayan_basari_lisans_acmaz_incelemeye_alinir(
     client, db_session, fake_iyzico, awaiting, change, caplog
 ):
-    """İmza/tutar/talep no uyuşmazlığı: lisans açılmaz. Para çekilmiş olabileceği için kayıt FAILED
-    (geri alınamaz) yazılmaz; beklemede kalır, denetim kaydı ve kritik günlük elle inceleme ister."""
+    """İmza/tutar/talep no uyuşmazlığı: lisans açılmaz; para çekilmiş olabileceği için FAILED (geri
+    alınamaz) yazılmaz; ödeme incelemeye alınır, denetim kaydı ve kritik günlük BİR kez yazılır."""
     import logging
+
+    from app.routers import payments_iyzico
 
     req_id, lic_h = awaiting
     payment_id = _init(client, req_id, lic_h).json()["payment"]["id"]
@@ -435,11 +490,18 @@ def test_dogrulanamayan_basari_lisans_acmaz_ve_beklemede_kalir(
         setattr(fake_iyzico, attr, value)
     with caplog.at_level(logging.CRITICAL, logger="eserlisans.iyzico"):
         r = _callback(client, f"tok-ODEME-{payment_id}")
-    assert r.headers["location"] == f"{APP_URL}/buyer?odeme=beklemede&talep={req_id}"
+        _callback(client, f"tok-ODEME-{payment_id}")  # ikinci sorgu yeni kayıt/uyarı yazmaz
+    assert r.headers["location"] == f"{APP_URL}/buyer?odeme=inceleme&talep={req_id}"
     assert _status(client, req_id, lic_h) == "awaiting_payment"
     assert _counts(db_session) == (1, 0, 0) and _payment_status(db_session, payment_id) == "pending"
-    assert "payment.verification_failed" in _audit_actions(db_session)
-    assert any("ELLE İNCELEYİN" in rec.getMessage() for rec in caplog.records)
+    assert _audit_actions(db_session).count("payment.held_for_review") == 1
+    assert [rec.levelno for rec in caplog.records if "ELLE İNCELEYİN" in rec.getMessage()] == [logging.CRITICAL]
+    # İncelemedeki ödeme: yeniden "öde" 409 ve inceleme mesajı; sayfa adresi verilmez
+    again = _init(client, req_id, lic_h, key="iyz-anahtar-0002")
+    assert again.status_code == 409 and again.json()["detail"] == payments_iyzico.REVIEW_MESSAGE
+    assert _init(client, req_id, lic_h).json()["payment_page_url"] is None
+    listed = client.get(f"/api/license-requests/{req_id}", headers=lic_h).json()["payments"]
+    assert listed[0]["review_flagged_at"] is not None
 
 
 @pytest.mark.parametrize(("fraud", "expected"), [(0, "pending"), (-1, "failed"), (None, "pending")])
@@ -452,42 +514,55 @@ def test_fraud_durumu(client, db_session, fake_iyzico, awaiting, fraud, expected
     assert _status(client, req_id, lic_h) == "awaiting_payment"
     if expected == "failed":
         assert r.headers["location"].endswith("&neden=suspected_fraud")
+    else:
+        assert "odeme=inceleme" in r.headers["location"]
 
 
 @pytest.mark.parametrize(
-    "tamper",
-    [{"signature": "00"}, {"conversationId": "ODEME-999"}, {"token": "tok-baska"}],
+    ("mode", "expected", "reason"),
+    [
+        ("unpaid", "failed", "provider_error"),  # 5122: sayfa açılıp ödenmedi
+        ("decline", "failed", "insufficient_funds"),  # son deneme reddedildi
+        ("threeds", "pending", None),  # süresi doldu ama 3DS'te kalmış: belirsiz → inceleme
+        ("system_error", "pending", None),  # belirsiz → inceleme
+        ("http500", "pending", None),  # ulaşılamadı → hiçbir şey yazılmaz
+    ],
 )
-def test_dogrulanamayan_ret_failed_yazmaz(client, db_session, fake_iyzico, awaiting, tamper):
-    """Ret sonucu da imza + conversationId + token ile doğrulanmadan kesinleşmez."""
-    req_id, lic_h = awaiting
-    payment_id = _init(client, req_id, lic_h).json()["payment"]["id"]
-    fake_iyzico.retrieve_mode = "decline"
-    fake_iyzico.tamper = tamper
-    r = _callback(client, f"tok-ODEME-{payment_id}")
-    assert "odeme=beklemede" in r.headers["location"]
-    assert _payment_status(db_session, payment_id) == "pending"
-
-
-@pytest.mark.parametrize("mode", ["unpaid", "decline_unsigned", "threeds"])
-def test_kesin_olmayan_sonuc_token_suresi_dolana_dek_beklemede(
-    client, db_session, fake_iyzico, awaiting, monkeypatch, mode
+def test_sayfa_acikken_ret_kesin_degil_sure_dolunca_yalnizca_kanitla_basarisiz(
+    client, db_session, fake_iyzico, awaiting, monkeypatch, mode, expected, reason
 ):
-    """Ödenmemiş ama hâlâ ödenebilir token, imzasız hata, 3DS sürmekte: FAILED yazılmaz (sonra ödenirse
-    para FAILED kayda düşerdi). Token süresi dolunca başarısız kapatılır."""
-    from app.routers import payments_iyzico
-
     req_id, lic_h = awaiting
     payment_id = _init(client, req_id, lic_h).json()["payment"]["id"]
     fake_iyzico.retrieve_mode = mode
     r = _callback(client, f"tok-ODEME-{payment_id}")
     assert "odeme=beklemede" in r.headers["location"]
     assert _payment_status(db_session, payment_id) == "pending"
-    monkeypatch.setattr(payments_iyzico, "PENDING_STALE_AFTER", __import__("datetime").timedelta(seconds=-1))
+
+    _expire_pages(monkeypatch)
     r = _callback(client, f"tok-ODEME-{payment_id}")
-    assert "odeme=basarisiz" in r.headers["location"]
-    assert _payment_status(db_session, payment_id) == "failed"
+    assert _payment_status(db_session, payment_id) == expected
     assert _status(client, req_id, lic_h) == "awaiting_payment"
+    if reason:
+        assert r.headers["location"].endswith(f"odeme=basarisiz&talep={req_id}&neden={reason}")
+    elif mode == "http500":
+        assert "odeme=beklemede" in r.headers["location"]
+    else:
+        assert "odeme=inceleme" in r.headers["location"]
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    [{"conversationId": "ODEME-999"}, {"token": "tok-baska"}, {"basketId": "TALEP-999"}],
+)
+def test_baska_odemeye_ait_ret_kanit_sayilmaz(client, db_session, fake_iyzico, awaiting, monkeypatch, tamper):
+    req_id, lic_h = awaiting
+    payment_id = _init(client, req_id, lic_h).json()["payment"]["id"]
+    fake_iyzico.retrieve_mode = "decline"
+    fake_iyzico.tamper = tamper
+    _expire_pages(monkeypatch)
+    r = _callback(client, f"tok-ODEME-{payment_id}")
+    assert "odeme=inceleme" in r.headers["location"]
+    assert _payment_status(db_session, payment_id) == "pending"
 
 
 def test_sahte_geri_donus_odenmemis_odemeyi_aktiflestiremez(client, db_session, fake_iyzico, awaiting):
@@ -518,10 +593,7 @@ def test_iyzico_ulasilamazsa_odeme_beklemede_kalir(client, db_session, fake_iyzi
     fake_iyzico.retrieve_mode = "down"
     r = _callback(client, f"tok-ODEME-{payment_id}")
     assert r.headers["location"] == f"{APP_URL}/buyer?odeme=beklemede&talep={req_id}"
-    from app.models.payments import Payment
-
-    db_session.expire_all()
-    assert db_session.get(Payment, payment_id).status.value == "pending"
+    assert _payment_status(db_session, payment_id) == "pending"
     # iyzico geri gelince aynı token ile sonuçlanır
     fake_iyzico.retrieve_mode = "success"
     assert "odeme=basarili" in _callback(client, f"tok-ODEME-{payment_id}").headers["location"]
@@ -530,18 +602,13 @@ def test_iyzico_ulasilamazsa_odeme_beklemede_kalir(client, db_session, fake_iyzi
 def test_baslatmada_eski_bekleyen_odeme_once_iyzicoya_sorulur(client, db_session, fake_iyzico, awaiting, monkeypatch):
     """Geri dönüşü kaybolmuş ama ödenmiş deneme: yeni sayfa açılmaz, ödeme sonuçlanır (çift tahsilat yok).
     Ödenmemiş ve süresi geçmişse başarısız yazılır ve yeni deneme açılır."""
-    from app.routers import payments_iyzico
-
     req_id, lic_h = awaiting
     first = _init(client, req_id, lic_h).json()["payment"]["id"]
     fake_iyzico.retrieve_mode = "unpaid"
-    monkeypatch.setattr(payments_iyzico, "PENDING_STALE_AFTER", __import__("datetime").timedelta(seconds=-1))
+    _expire_pages(monkeypatch)
     second = _init(client, req_id, lic_h, key="iyz-anahtar-0002").json()
     assert second["payment"]["status"] == "pending" and second["payment"]["id"] != first
-    from app.models.payments import Payment
-
-    db_session.expire_all()
-    assert db_session.get(Payment, first).status.value == "failed"
+    assert _payment_status(db_session, first) == "failed"
 
     fake_iyzico.retrieve_mode = "success"  # ikinci deneme ödendi ama geri dönüş gelmedi
     third = _init(client, req_id, lic_h, key="iyz-anahtar-0003")
@@ -552,7 +619,7 @@ def test_baslatmada_eski_bekleyen_odeme_once_iyzicoya_sorulur(client, db_session
 
 def test_odeme_alindi_ama_talep_artik_odeme_beklemiyor(client, db_session, fake_iyzico, awaiting, caplog):
     """Para çekildi ama talep bu arada "Süresi Doldu": lisans açılmaz, kayıt FAILED yazılmaz (para
-    alındı), beklemede kalır ve günlükte MANUEL İADE GEREKİR yazar."""
+    alındı), incelemeye alınır ve günlükte MANUEL İADE GEREKİR yazar."""
     import logging
 
     from app.models.enums import RequestStatus
@@ -565,9 +632,21 @@ def test_odeme_alindi_ama_talep_artik_odeme_beklemiyor(client, db_session, fake_
     db_session.commit()
     with caplog.at_level(logging.CRITICAL, logger="eserlisans.iyzico"):
         r = _callback(client, f"tok-ODEME-{payment_id}")
-    assert "odeme=beklemede" in r.headers["location"]
+    assert "odeme=inceleme" in r.headers["location"]
     assert any("MANUEL İADE GEREKİR" in rec.getMessage() for rec in caplog.records)
     assert _counts(db_session) == (1, 0, 0) and _payment_status(db_session, payment_id) == "pending"
+
+
+def test_incelemedeki_odeme_sonra_basarisiz_olursa_e_posta_gider(client, db_session, fake_iyzico, awaiting):
+    """Alıcıya "sonuçlandığında e-postayla bildirilecek" denir: fraud incelemesi reddedilince e-posta."""
+    req_id, lic_h = awaiting
+    payment_id = _init(client, req_id, lic_h).json()["payment"]["id"]
+    fake_iyzico.fraud_status = 0
+    _callback(client, f"tok-ODEME-{payment_id}")
+    fake_iyzico.fraud_status = -1
+    _callback(client, f"tok-ODEME-{payment_id}")
+    assert _payment_status(db_session, payment_id) == "failed"
+    assert any(subject.startswith("Ödemeniz alınamadı") for _, subject in fake_iyzico.emails)
 
 
 def test_odeme_ayarlari_ucu(client, fake_iyzico, awaiting, monkeypatch):
@@ -648,46 +727,231 @@ def test_gunluk_gorev_simulasyon_modunda_iyzicoya_gitmez(client, db_session, fak
     assert _payment_status(db_session, payment_id) == "pending"
 
 
-def test_gunluk_gorev_bekleyen_odemesi_olan_talebi_zaman_asimina_ugratmaz(
-    client, db_session, fake_iyzico, awaiting
-):
-    """7. gün dolarken alıcı iyzico sayfasında (ya da iyzico'ya ulaşılamıyor): para çekilmiş olabilir,
-    talep "Süresi Doldu" yapılmaz; ödeme sonuçlanınca kural uygulanır."""
-    from datetime import timedelta
+def _accepted_days_ago(db, req_id: int, days: int) -> None:
+    from datetime import datetime, timedelta, timezone
 
     from app.models.licensing import LicenseRequest
+
+    req = db.get(LicenseRequest, req_id)
+    req.contract_accepted_at = datetime.now(timezone.utc) - timedelta(days=days)
+    db.commit()
+
+
+def test_gunluk_gorev_sayfa_acikken_talebi_kapatmaz(client, db_session, fake_iyzico, awaiting):
+    """7. gün dolarken alıcı şu an iyzico sayfasında: talep o gün kapatılmaz."""
     from app.routers.licensing import process_license_expirations
 
     req_id, lic_h = awaiting
+    _accepted_days_ago(db_session, req_id, 8)
     payment_id = _init(client, req_id, lic_h).json()["payment"]["id"]
-    fake_iyzico.retrieve_mode = "down"
-    accepted = db_session.get(LicenseRequest, req_id).contract_accepted_at
-    result = process_license_expirations(db_session, now=accepted + timedelta(days=8))
+    fake_iyzico.retrieve_mode = "unpaid"
+    result = process_license_expirations(db_session)
     assert result.payment_timeout_count == 0
     assert _status(client, req_id, lic_h) == "awaiting_payment"
     assert _payment_status(db_session, payment_id) == "pending"
 
-    fake_iyzico.retrieve_mode = "unpaid"  # ertesi gün: token süresi çoktan doldu, ödenmemiş
-    result = process_license_expirations(db_session, now=accepted + timedelta(days=9))
-    assert (result.iyzico_settled_count, result.payment_timeout_count) == (1, 1)
-    assert _status(client, req_id, lic_h) == "expired"
 
-
-def test_gunluk_gorev_bir_odemenin_hatasi_digerlerini_durdurmaz(
-    client, db_session, fake_iyzico, awaiting, monkeypatch
+@pytest.mark.parametrize("mode", ["fraud0", "down"])
+def test_gunluk_gorev_incelemedeki_ya_da_belirsiz_odeme_7_gun_kuralini_durdurmaz(
+    client, db_session, fake_iyzico, awaiting, monkeypatch, caplog, mode
 ):
-    from app.routers import payments_iyzico
+    """BR-12: incelemedeki (ya da iyzico'ya ulaşılamayan, süresi dolmuş) ödemesi olan talep de 7 günde
+    "Süresi Doldu" olur; kritik günlük ödemenin elle sonuçlandırılmasını ister, alıcıya e-posta gider."""
+    import logging
+
     from app.routers.licensing import process_license_expirations
 
     req_id, lic_h = awaiting
-    _init(client, req_id, lic_h)
+    _accepted_days_ago(db_session, req_id, 8)
+    payment_id = _init(client, req_id, lic_h).json()["payment"]["id"]
+    if mode == "fraud0":
+        fake_iyzico.fraud_status = 0
+        _callback(client, f"tok-ODEME-{payment_id}")
+    else:
+        _expire_pages(monkeypatch)
+        fake_iyzico.retrieve_mode = "down"
+    with caplog.at_level(logging.CRITICAL):
+        result = process_license_expirations(db_session)
+    assert result.payment_timeout_count == 1
+    assert _status(client, req_id, lic_h) == "expired"
+    assert _payment_status(db_session, payment_id) == "pending"
+    assert any("iyzico_odeme_sonuclandir" in rec.getMessage() for rec in caplog.records)
+    assert any(s.startswith("Ödeme süresi doldu") for _, s in fake_iyzico.emails)
 
-    def boom(*args, **kwargs):
-        raise RuntimeError("beklenmeyen")
 
-    monkeypatch.setattr(payments_iyzico, "settle_pending_payment", boom)
+def test_gunluk_gorev_bir_odemenin_hatasi_digerlerini_durdurmaz(
+    client, db_session, fake_iyzico, awaiting, approved_publisher_user, monkeypatch
+):
+    from app.routers import payments_iyzico
+    from app.routers.licensing import process_license_expirations
+    from tests.test_revenue_and_licensing import _approved_paid_request
+
+    req1, lic_h1 = awaiting
+    p1 = _init(client, req1, lic_h1).json()["payment"]["id"]
+    req2, lic_h2, _ = _approved_paid_request(client, db_session, approved_publisher_user, monkeypatch, "9780131103627")
+    p2 = _init(client, req2, lic_h2, key="iyz-anahtar-0002").json()["payment"]["id"]
+    real = payments_iyzico.settle_pending_payment
+
+    def flaky(db, license_req, payment, *args, **kwargs):
+        if payment.id == p1:
+            raise RuntimeError("beklenmeyen")
+        return real(db, license_req, payment, *args, **kwargs)
+
+    monkeypatch.setattr(payments_iyzico, "settle_pending_payment", flaky)
     result = process_license_expirations(db_session)
-    assert result.iyzico_settled_count == 0  # görev düşmedi, geri kalanı çalıştı
+    assert result.iyzico_settled_count == 1
+    assert _payment_status(db_session, p1) == "pending"
+    assert _status(client, req2, lic_h2) == "active"
+
+
+# --- Elle sonuçlandırma betiği (BR-10: uç nokta değil) -----------------------------------------
+def _held_payment(client, db_session, fake_iyzico, awaiting) -> tuple[int, int, dict]:
+    req_id, lic_h = awaiting
+    payment_id = _init(client, req_id, lic_h).json()["payment"]["id"]
+    fake_iyzico.sign_key = "baska-gizli-anahtar"  # doğrulanamayan başarı → inceleme
+    _callback(client, f"tok-ODEME-{payment_id}")
+    assert _payment_status(db_session, payment_id) == "pending"
+    return req_id, payment_id, lic_h
+
+
+def _audit_row(db, action: str):
+    from sqlalchemy import select
+
+    from app.models.audit import AuditLog
+
+    db.expire_all()
+    return db.scalars(select(AuditLog).where(AuditLog.action == action)).one()
+
+
+def test_betik_basarili_isaretler_tek_islemde_aktif_ve_denetim(client, db_session, fake_iyzico, awaiting):
+    from scripts.iyzico_odeme_sonuclandir import resolve_payment
+
+    req_id, payment_id, lic_h = _held_payment(client, db_session, fake_iyzico, awaiting)
+    msg = resolve_payment(db_session, payment_id, sonuc="basarili",
+                          gerekce="iyzico panelinde ödeme başarılı görüldü", iyzico_odeme_no="39471190")
+    assert "Aktif" in msg
+    assert _status(client, req_id, lic_h) == "active"
+    assert _counts(db_session) == (1, 3, 1)
+    row = _audit_row(db_session, "payment.manual_resolution")
+    assert row.new_value["gerekce"] == "iyzico panelinde ödeme başarılı görüldü"
+    assert row.new_value["sonuc"] == "basarili" and row.new_value["incelemedeydi"] is True
+    assert any(s.startswith("Lisansınız aktifleşti") for _, s in fake_iyzico.emails)
+
+
+def test_betik_basarisiz_isaretler_ve_e_posta(client, db_session, fake_iyzico, awaiting):
+    from app.models.enums import PaymentFailureReason
+    from scripts.iyzico_odeme_sonuclandir import resolve_payment
+
+    req_id, payment_id, lic_h = _held_payment(client, db_session, fake_iyzico, awaiting)
+    resolve_payment(db_session, payment_id, sonuc="basarisiz", gerekce="Tutar iyzico panelinden iade edildi",
+                    neden=PaymentFailureReason.SUSPECTED_FRAUD)
+    assert _payment_status(db_session, payment_id) == "failed"
+    assert _status(client, req_id, lic_h) == "awaiting_payment"
+    assert _audit_row(db_session, "payment.manual_resolution").new_value["neden"] == "suspected_fraud"
+    assert any(s.startswith("Ödemeniz alınamadı") for _, s in fake_iyzico.emails)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"sonuc": "basarili", "gerekce": "kısa"}, "Gerekçe zorunludur"),
+        ({"sonuc": "belki", "gerekce": "yeterince uzun gerekçe"}, "Sonuç"),
+    ],
+)
+def test_betik_gecersiz_girdide_hicbir_sey_yazmaz(client, db_session, fake_iyzico, awaiting, kwargs, message):
+    from scripts.iyzico_odeme_sonuclandir import SonuclandirmaHatasi, resolve_payment
+
+    _, payment_id, _ = _held_payment(client, db_session, fake_iyzico, awaiting)
+    with pytest.raises(SonuclandirmaHatasi, match=message):
+        resolve_payment(db_session, payment_id, **kwargs)
+    assert _payment_status(db_session, payment_id) == "pending"
+    assert "payment.manual_resolution" not in _audit_actions(db_session)
+
+
+def test_betik_suresi_dolmus_talebi_aktiflestirmez_sonuclanmisi_degistirmez(
+    client, db_session, fake_iyzico, awaiting
+):
+    from app.models.enums import RequestStatus
+    from app.models.licensing import LicenseRequest
+    from scripts.iyzico_odeme_sonuclandir import SonuclandirmaHatasi, resolve_payment
+
+    req_id, payment_id, _ = _held_payment(client, db_session, fake_iyzico, awaiting)
+    db_session.get(LicenseRequest, req_id).status = RequestStatus.EXPIRED
+    db_session.commit()
+    with pytest.raises(SonuclandirmaHatasi, match="iade edilip"):
+        resolve_payment(db_session, payment_id, sonuc="basarili", gerekce="panelde başarılı görünüyor")
+    assert _payment_status(db_session, payment_id) == "pending"
+    resolve_payment(db_session, payment_id, sonuc="basarisiz", gerekce="Süresi dolmuştu, iade edildi")
+    with pytest.raises(SonuclandirmaHatasi, match="zaten sonuçlanmış"):
+        resolve_payment(db_session, payment_id, sonuc="basarisiz", gerekce="ikinci kez deneniyor")
+
+
+def test_betik_komut_satiri_gerekce_zorunlu(capsys):
+    from scripts.iyzico_odeme_sonuclandir import main
+
+    with pytest.raises(SystemExit):
+        main(["5", "--sonuc", "basarili"])
+    assert "--gerekce" in capsys.readouterr().err
+
+
+# --- Canlı sandbox kayıtları (tests/fixtures/iyzico, 21.12.2026) ---------------------------------
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "iyzico"
+
+
+def _fixture(name: str) -> dict:
+    return json.loads((FIXTURES / f"{name}.json").read_text(encoding="utf-8"))
+
+
+def test_kayitli_yanitlar_maskeli_ve_kart_verisi_icermez():
+    for path in FIXTURES.glob("*.json"):
+        resp = json.loads(path.read_text(encoding="utf-8"))["yanit"]
+        raw = json.dumps(resp)
+        assert "5528790000000008" not in raw and "4111111111111129" not in raw
+        for key in ("binNumber", "lastFourDigits", "authCode", "hostReference"):
+            assert resp.get(key) in (None, "***"), (path.name, key)
+
+
+@pytest.mark.parametrize("name", ["retrieve_odendi", "retrieve_odendi_suresi_doldu"])
+def test_kayitli_odenmis_yanit_imzali_ve_canlida_dogrulandi(name):
+    """Ödenmiş token süre dolduktan sonra da imzalı SUCCESS döner: 5122 "ödeme yok" kanıtı güvenlidir."""
+    from types import SimpleNamespace
+
+    from app.routers.payments_iyzico import _no_payment_evidence
+
+    paid = _fixture(name)
+    assert paid["imza_dogru"] is True and paid["yanit"]["paymentStatus"] == "SUCCESS"
+    assert paid["yanit"]["fraudStatus"] == 1
+    payment = SimpleNamespace(id=paid["odeme_id"], provider_token=paid["yanit"]["token"])
+    assert not _no_payment_evidence(paid["yanit"], payment, SimpleNamespace(id=paid["talep_id"]))
+
+
+@pytest.mark.parametrize("name", [
+    "retrieve_reddedildi_sayfa_acik", "retrieve_acilmadi_sayfa_acik",
+    "retrieve_reddedildi_suresi_doldu", "retrieve_acilmadi_suresi_doldu",
+])
+def test_kayitli_ret_ve_hata_yanitlari_imzasiz_ve_odeme_yok_kaniti(name):
+    from types import SimpleNamespace
+
+    from app.routers.payments_iyzico import _no_payment_evidence
+
+    rec = _fixture(name)
+    resp = rec["yanit"]
+    assert rec["imza_var"] is False and "signature" not in resp
+    payment = SimpleNamespace(id=rec["odeme_id"], provider_token=resp.get("token"))
+    assert _no_payment_evidence(resp, payment, SimpleNamespace(id=rec["talep_id"]))
+    assert not _no_payment_evidence(resp, SimpleNamespace(id=999, provider_token=resp.get("token")),
+                                    SimpleNamespace(id=rec["talep_id"]))
+
+
+@pytest.mark.iyzico
+@pytest.mark.parametrize("name", ["retrieve_odendi", "retrieve_odendi_suresi_doldu"])
+def test_canli_kayitli_odenmis_yanit_imzasi_gizli_anahtarla_dogrulanir(live_client: iyz.IyzicoClient, name):
+    resp = dict(_fixture(name)["yanit"])
+    # Kayıtta fiyatlar metin; istemci gibi Decimal okunur (imza sondaki sıfırlar atılarak hesaplanır)
+    resp["price"], resp["paidPrice"] = Decimal(resp["price"]), Decimal(resp["paidPrice"])
+    ok = iyz.retrieve_signature_ok(live_client.secret_key, resp)  # anahtar hata çıktısına düşmesin
+    assert ok, "kayıtlı ödenmiş yanıtın imzası doğrulanamadı"
+
 
 @postgres_only
 def test_pg_eszamanli_iki_geri_donus_tek_basarili_odeme(client, db_session, fake_iyzico, awaiting):
@@ -765,7 +1029,8 @@ def test_canli_sandbox_initialize_ve_imza(live_client: iyz.IyzicoClient, live_in
     assert resp.get("token")
     host = urlsplit(resp.get("paymentPageUrl", "")).hostname or ""
     assert host.endswith(".iyzipay.com"), host
-    assert iyz.initialize_signature_ok(live_client.secret_key, resp), "initialize imzası doğrulanamadı"
+    ok = iyz.initialize_signature_ok(live_client.secret_key, resp)  # anahtar hata çıktısına düşmesin
+    assert ok, "initialize imzası doğrulanamadı"
 
 
 @pytest.mark.iyzico
@@ -780,4 +1045,5 @@ def test_canli_sandbox_odenmemis_token_retrieve(live_client: iyz.IyzicoClient, l
     )
     assert resp.get("paymentStatus") != "SUCCESS"
     if resp.get("signature"):
-        assert iyz.retrieve_signature_ok(live_client.secret_key, resp), "retrieve imzası doğrulanamadı"
+        ok = iyz.retrieve_signature_ok(live_client.secret_key, resp)  # anahtar hata çıktısına düşmesin
+        assert ok, "retrieve imzası doğrulanamadı"

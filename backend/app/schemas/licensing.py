@@ -113,6 +113,7 @@ class PaymentResponse(BaseModel):
     failure_reason: PaymentFailureReason | None = None
     idempotency_key: str
     completed_at: datetime | None = None
+    review_flagged_at: datetime | None = None  # iyzico: ödeme incelemede
     created_at: datetime
     revenue_shares: list[RevenueShareResponse] = []
 

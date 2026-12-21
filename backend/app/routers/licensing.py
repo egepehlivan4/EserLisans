@@ -873,7 +873,7 @@ def process_license_expirations(
     now = now or datetime.now(timezone.utc)
     # Ödeme zaman aşımından ÖNCE: geri dönüşü kaybolmuş iyzico ödemeleri sonuçlandırılır; aksi hâlde
     # parası alınmış bir talep "Süresi Doldu" yapılabilirdi. (Döngüsel içe aktarmayı önlemek için burada.)
-    from app.routers.payments_iyzico import reconcile_pending_iyzico_payments
+    from app.routers.payments_iyzico import PENDING_STALE_AFTER, reconcile_pending_iyzico_payments
 
     iyzico_settled = reconcile_pending_iyzico_payments(db, now=now)
     today = as_of_date or now.astimezone(ISTANBUL).date()
@@ -940,16 +940,33 @@ def process_license_expirations(
             LicenseRequest.status == RequestStatus.AWAITING_PAYMENT,
             LicenseRequest.contract_accepted_at.is_not(None),
             LicenseRequest.contract_accepted_at < payment_deadline,
-            # Sonucu henüz doğrulanamamış iyzico ödemesi olan talep süresi dolmuş sayılmaz: para
-            # çekilmiş olabilir. Ödeme sonuçlanınca (başlatmada ya da sonraki gün) kural uygulanır.
-            ~exists().where(Payment.request_id == LicenseRequest.id, Payment.status == PaymentStatus.PENDING),
+            # Alıcı şu an iyzico sayfasındaysa (token süresi dolmadı) talep kapatılmaz; ertesi gün
+            # kural uygulanır. İncelemedeki ya da süresi dolmuş bekleyen ödeme kuralı DURDURMAZ (BR-12).
+            ~exists().where(
+                Payment.request_id == LicenseRequest.id,
+                Payment.status == PaymentStatus.PENDING,
+                Payment.review_flagged_at.is_(None),
+                Payment.created_at > now - PENDING_STALE_AFTER,
+            ),
         )
-        .options(selectinload(LicenseRequest.licensee_user), selectinload(LicenseRequest.work))
+        .options(
+            selectinload(LicenseRequest.licensee_user),
+            selectinload(LicenseRequest.work),
+            selectinload(LicenseRequest.payments),
+        )
         .with_for_update(of=LicenseRequest)
         .execution_options(populate_existing=True)
     ).all()
 
     for req in overdue_payments:
+        unresolved = [p.id for p in req.payments if p.status == PaymentStatus.PENDING]
+        if unresolved:
+            # Para çekilmiş olabilir: ödeme elle sonuçlandırılmalı (çekildiyse iade)
+            logger.critical(
+                "Talep %s 7 gün kuralıyla Süresi Doldu; sonuçlanmamış ödeme(ler) %s — iyzico panelinden "
+                "kontrol edin, scripts/iyzico_odeme_sonuclandir.py ile sonuçlandırın (çekildiyse iade)",
+                req.id, unresolved,
+            )
         transition_request_status(req, RequestStatus.EXPIRED)
         record_audit(
             db,
@@ -968,7 +985,8 @@ def process_license_expirations(
                 f"Ödeme süresi doldu: {req.work.title}",
                 f"'{req.work.title}' eseri için lisans talebinizin ödemesi sözleşme kabulünden itibaren "
                 f"{PAYMENT_TIMEOUT_DAYS} gün içinde yapılmadığından talep kapatıldı. "
-                f"Yeniden lisans almak için yeni talep açabilirsiniz.\nTaleplerim: {app_url}/buyer",
+                + ("Kartınızdan tutar çekildiyse iade edilir. " if unresolved else "")
+                + f"Yeniden lisans almak için yeni talep açabilirsiniz.\nTaleplerim: {app_url}/buyer",
             )
         )
 

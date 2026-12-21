@@ -1,0 +1,19 @@
+{
+  "odeme_id": 3,
+  "talep_id": 3,
+  "kayit_durumu": "pending",
+  "sorgu_zamani": "2026-12-21T15:45:41.569971+00:00",
+  "odeme_yasi_dk": 1.8,
+  "imza_var": false,
+  "imza_dogru": null,
+  "yanit": {
+    "status": "failure",
+    "errorCode": "5122",
+    "errorMessage": "Gönderilen tokena ait ödeme bilgisi bulunamadı",
+    "locale": "tr",
+    "systemTime": 1797867942446,
+    "conversationId": "ODEME-3"
+  },
+  "not": "Ödeme sayfası açıldı, hiçbir şey girilmeden kapatıldı; callback gelmedi.",
+  "kaynak": "iyzico sandbox, canlı retrieve (2026-12-21); kart/kimlik alanları maskelendi, imza alanları korunur"
+}

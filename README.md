@@ -119,24 +119,40 @@ iyzico **sandbox** Checkout Form'unu denemek için:
 
 - **Kart bilgisi sunucumuza hiç gelmez** (FR-4.7.5): alıcı iyzico'nun sayfasına yönlendirilir; dönüşte
   tarayıcı yalnızca bir `token` gönderir ve sonuç iyzico'dan sorgulanıp imza, tutar ve talep numarasıyla
-  doğrulanır (ret sonucu da imza ve ödeme numarasıyla). İkinci geri dönüş yeni ödeme açmaz; sayfayı
-  kapatıp yeniden "öde" diyen alıcı aynı iyzico sayfasına döner. Kesin olmayan sonuç (ödenmemiş ama hâlâ
-  ödenebilir token, 3DS sürmekte, doğrulanamayan yanıt, iyzico'ya ulaşılamaması) "başarısız" yazılmaz:
-  ödeme beklemede kalır, başlatmada ve günlük görevde yeniden sorulur, token süresi (35 dk) dolunca
-  ödenmemişse başarısız kapatılır. Bekleyen ödemesi olan talep 7 gün kuralıyla "Süresi Doldu" yapılmaz.
+  doğrulanır. İkinci geri dönüş yeni ödeme açmaz.
+- **Reddedilen kart** (canlı sandbox gözlemi, `backend/tests/fixtures/iyzico`): iyzico hatayı kendi sayfasında
+  gösterir, geri dönüş göndermez ve aynı sayfada başka kartla denemeye izin verir; ret ve hata yanıtları
+  imzasızdır. Bu yüzden sayfa açıkken (25 dk) hiçbir ret kesin sayılmaz: alıcı geri tuşuyla dönüp yeniden
+  **Lisans bedelini öde** derse aynı iyzico sayfasına gider. Token süresi (35 dk) dolunca ödeme yalnızca
+  "ödeme yok" kanıtıyla başarısız yazılır (`5122` ya da bu ödemeye ait `paymentStatus=FAILURE`); sonra yeni
+  deneme açılır. Aynı anda yalnızca bir bekleyen ödeme vardır.
+- **İnceleme:** sonucu otomatik kesinleşemeyen ödeme (doğrulanamayan başarı, iyzico fraud incelemesi,
+  ödenmiş ama lisans açılamayan talep, süresi dolmuş ama belirsiz sonuç) beklemede kalır ve incelemeye alınır:
+  `payment.held_for_review` denetim kaydı ve kritik günlük bir kez yazılır, alıcı "Ödemeniz iyzico
+  tarafından incelemede; sonuçlandığında e-postayla bildirilecek" mesajını görür ve yeniden ödeyemez.
+  7 gün kuralı (BR-12) yine işler; talep "Süresi Doldu" olursa günlükte kritik not düşer. Elle sonuçlandırma
+  (yönetici paneline uç nokta konmadı, BR-10), önce iyzico panelinden gerçek duruma bakarak:
+
+  ```bash
+  docker compose exec backend python -m scripts.iyzico_odeme_sonuclandir <ödeme no> --sonuc basarili \
+      --gerekce "iyzico panelinde başarılı görüldü" --iyzico-odeme-no <paymentId>
+  docker compose exec backend python -m scripts.iyzico_odeme_sonuclandir <ödeme no> --sonuc basarisiz \
+      --gerekce "Talep süresi dolmuştu, tutar iade edildi"
+  ```
+
+  Gerekçe zorunludur ve `audit_log`'a (`payment.manual_resolution`) yazılır; alıcıya e-posta gider.
+  `basarili` yalnızca talep hâlâ "Ödeme Bekleniyor" ise yapılır; değilse ödeme iade edilip `basarisiz` işaretlenir.
 - **Alıcı bilgileri sabittir, yalnızca sandbox içindir** (NFR-KVKK-3): iyzico'ya ad "Sandbox Alici",
   `email@email.com`, TCKN `74300864791`, telefon `+905350000000` ve iyzico'nun örnek adresi gider; kullanıcıdan
-  TCKN, adres ya da telefon alınmaz, kullanıcıya bağlanamayan ödeme başına bir kimlik (`EL-ODEME-<ödeme no>`) gönderilir. Canlı ortam bu
-  değerlerle çalışmaz (`app/services/iyzico_client.py`, `SANDBOX_ALICI`).
+  TCKN, adres ya da telefon alınmaz; kullanıcıya bağlanamayan, ödeme başına bir kimlik (`EL-ODEME-<ödeme no>`)
+  gönderilir. Canlı ortam bu değerlerle çalışmaz (`app/services/iyzico_client.py`, `SANDBOX_ALICI`).
 - **Test kartları:** başarılı `5528 7900 0000 0008`; yetersiz bakiye `4111 1111 1111 1129`; şüpheli işlem
   `4121 1111 1111 1119`; geçersiz CVC `4124 1111 1111 1116`. Son kullanma ileri bir tarih, 3D Secure şifresi `283126`.
 - **localhost:** geri dönüş (`{UYGULAMA_ADRESI}/api/payments/iyzico/callback`) iyzico sunucusundan değil
   alıcının tarayıcısından gelir; bu yüzden yerelde tünel gerekmez. `https://localhost` sertifikasını tarayıcıda
   önce kabul edin. Canlıya geçiş herkese açık HTTPS adresi, iyzico webhook'u ve canlı alıcı bilgisi ister;
   bu sürümün kapsamında değildir.
-- Ödeme alındığı hâlde lisans açılamıyorsa (talep bu arada "Süresi Doldu" olduysa) ya da başarı yanıtı
-  doğrulanamıyorsa ödeme beklemede kalır; günlükte `MANUEL İADE GEREKİR` / `ELLE İNCELEYİN` yazar ve
-  `payment.verification_failed` denetim kaydı düşer (iade uç noktası kapsam dışı).
+- İade uç noktası kapsam dışıdır; iade iyzico üye işyeri panelinden yapılır.
 
 ## Çalışma düzeni
 
