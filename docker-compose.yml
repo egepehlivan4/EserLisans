@@ -18,6 +18,10 @@ x-backend-env: &backend-env
   SMTP_SIFRE: ${SMTP_SIFRE:-}
   EPOSTA_GONDEREN: ${EPOSTA_GONDEREN:-EserLisans <bildirim@eserlisans.local>}
   DESTEK_ADRESI: ${DESTEK_ADRESI:-destek@eserlisans.local}
+  # Ödeme: varsayılan iç simülasyon; .env'de değer yoksa demo bozulmaz. iyzico yalnızca SANDBOX.
+  ODEME_SAGLAYICI: ${ODEME_SAGLAYICI:-simulasyon}
+  IYZICO_API_ANAHTARI: ${IYZICO_API_ANAHTARI:-}
+  IYZICO_GIZLI_ANAHTAR: ${IYZICO_GIZLI_ANAHTAR:-}
   SEED_PASSWORD: ${SEED_PASSWORD:-}
   SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-admin@eserlisans.example}
   TZ: Europe/Istanbul
