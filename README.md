@@ -49,6 +49,10 @@ Ardından https://localhost açılır (http://localhost otomatik olarak HTTPS'e 
 - Günlük görevi elle çalıştırmak: `docker compose exec backend python -m scripts.daily_jobs --once`
 - SMTP ayarlanmazsa e-postalar gönderilmez, `docker compose logs backend` içine yazılır.
 - Gizli değerler yalnızca `.env` dosyasındadır; `.env` git'e eklenmez.
+- Uçtan uca duman testi (çalışan sisteme, yalnızca API ile): depo kökünden `python3 scripts/uctan_uca_test.py`.
+  Her çalıştırma `@example.com` adresli yeni hesap ve eserler açar, veri silmez. Önce backend'i SMTP kapalı ve
+  simülasyon modunda başlatın: `SMTP_SUNUCU= ODEME_SAGLAYICI=simulasyon docker compose up -d backend scheduler`.
+  Yönetici adımları için seed ile admin hesabı açılmış olmalı. Sonunda ✓/✗ özeti verir; hata varsa çıkış kodu 1.
 
 ### Bilinen kısıt: tek arka uç süreci
 
