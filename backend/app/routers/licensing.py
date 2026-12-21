@@ -472,7 +472,9 @@ def decide_license_request(
             subject=f"Lisans talebiniz onaylandı: {title}",
             body=(
                 f"'{title}' eseri için #{license_req.id} numaralı lisans talebiniz hak sahiplerince onaylandı.\n"
-                f"Sözleşmeyi incelemek ve kabul etmek için: {ayarlar().uygulama_adresi}/buyer"
+                # Tablo 35: sözleşmeyi kabul etme bağlantısı — ilgili talebin sözleşme penceresini açar
+                f"Sözleşmeyi incelemek ve kabul etmek için: "
+                f"{ayarlar().uygulama_adresi}/buyer?sozlesme={license_req.id}"
             ),
         )
     elif license_req.status == RequestStatus.REJECTED:

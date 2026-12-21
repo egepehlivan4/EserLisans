@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { Link, useLocation, useNavigate } from 'react-router';
 import { useAuth } from '../context/AuthContext';
 import { getHomeRouteByRole } from '../components/ProtectedRoute';
 
@@ -11,6 +11,7 @@ export function LoginPage() {
 
   const { login, sessionExpired } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -19,7 +20,10 @@ export function LoginPage() {
 
     try {
       const loggedUser = await login(email.trim(), password);
-      navigate(getHomeRouteByRole(loggedUser.role));
+      const home = getHomeRouteByRole(loggedUser.role);
+      // Yalnızca kullanıcının kendi paneline ait hedefe dönülür (açık yönlendirme yok)
+      const from = (location.state as { from?: string } | null)?.from;
+      navigate(from && (from === home || from.startsWith(`${home}?`)) ? from : home);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Giriş yapılamadı.');
     } finally {

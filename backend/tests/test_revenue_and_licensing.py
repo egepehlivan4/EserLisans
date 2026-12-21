@@ -769,7 +769,7 @@ def test_turkish_notification_emails_follow_table_35(
     client.post(f"/api/license-requests/{req['id']}/decision", headers=auth_h, json={"decision": "approved"})
     client.post(f"/api/license-requests/{req['id']}/decision", headers=pub_h, json={"decision": "approved"})
     approved = next(m for m in sent if m["subject"].startswith("Lisans talebiniz onaylandı"))
-    assert approved["body"].rstrip().endswith("/buyer")
+    assert approved["body"].rstrip().endswith(f"/buyer?sozlesme={req['id']}")
 
     client.post(f"/api/license-requests/{req['id']}/accept-contract", headers=lic_h, json={"accepted": True})
     active = next(m for m in sent if m["subject"].startswith("Lisansınız aktifleşti"))
