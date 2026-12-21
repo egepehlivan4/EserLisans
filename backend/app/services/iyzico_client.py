@@ -31,7 +31,7 @@ TIMEOUT_SECONDS = 10.0
 SANDBOX_ALICI: dict[str, str] = {
     "name": "Sandbox",
     "surname": "Alici",
-    "email": "sandbox-alici@eserlisans.example",
+    "email": "email@email.com",  # iyzico ".example" alan adını reddediyor (hata 5)
     "identityNumber": "74300864791",
     "gsmNumber": "+905350000000",
     "registrationAddress": "Nidakule Göztepe, Merdivenköy Mah. Bora Sok. No:1",
