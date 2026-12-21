@@ -34,6 +34,8 @@ class Payment(CreatedAtMixin, Base):
     )
     provider: Mapped[PaymentProvider] = mapped_column(enum_type(PaymentProvider, "provider"))
     provider_reference: Mapped[str | None] = mapped_column(String(100))
+    # iyzico Checkout Form token'ı: tarayıcı geri dönüşü yalnızca bunu getirir (migration a1c3e5f70005)
+    provider_token: Mapped[str | None] = mapped_column(String(64), unique=True)
     failure_reason: Mapped[PaymentFailureReason | None] = mapped_column(
         enum_type(PaymentFailureReason, "failure_reason")
     )
