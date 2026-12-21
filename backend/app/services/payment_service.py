@@ -15,7 +15,7 @@ class PaymentChargeResult:
     error_message: str | None = None
 
 
-_FAILURE_MESSAGES: dict[PaymentFailureReason, str] = {
+FAILURE_MESSAGES: dict[PaymentFailureReason, str] = {
     PaymentFailureReason.INSUFFICIENT_FUNDS: "Ödeme reddedildi: yetersiz bakiye.",
     PaymentFailureReason.INVALID_CARD: "Ödeme reddedildi: hatalı kart bilgisi.",
     PaymentFailureReason.SUSPECTED_FRAUD: "Ödeme reddedildi: şüpheli işlem uyarısı.",
@@ -66,7 +66,7 @@ class InternalSimulationAdapter(PaymentAdapter):
             succeeded=False,
             provider_reference=f"SIM-FAIL-{secrets.token_hex(4).upper()}",
             failure_reason=reason,
-            error_message=_FAILURE_MESSAGES[reason],
+            error_message=FAILURE_MESSAGES[reason],
         )
 
 
