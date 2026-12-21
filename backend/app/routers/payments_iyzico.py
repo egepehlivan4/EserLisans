@@ -210,7 +210,7 @@ def _locked_request_and_payment(db: Session, payment_id: int, request_id: int) -
 
 
 def is_stale(payment: Payment, now: datetime | None = None) -> bool:
-    now = now or datetime.now(timezone.utc)
+    now = _aware(now or datetime.now(timezone.utc))
     return _aware(payment.created_at) <= now - PENDING_STALE_AFTER
 
 
@@ -391,3 +391,23 @@ def iyzico_callback(
         outcome = SettleOutcome("beklemede")
     return RedirectResponse(_result_url(outcome, found.request_id), status_code=status.HTTP_303_SEE_OTHER)
 
+
+def reconcile_pending_iyzico_payments(db: Session, *, now: datetime | None = None) -> int:
+    """Günlük görev: geri dönüşü gelmemiş bekleyen iyzico ödemelerini retrieve ile sonuçlandırır.
+    Ödenmişse Aktif olur; ödenmemiş ve süresi geçmişse başarısız yazılır; aksi hâlde beklemede kalır.
+    Sonuçlanan kayıt sayısını döndürür."""
+    pending = db.scalars(
+        select(Payment).where(
+            Payment.status == PaymentStatus.PENDING, Payment.provider == PaymentProvider.IYZICO_SANDBOX
+        )
+    ).all()
+    if not pending or ayarlar().odeme_saglayici != "iyzico":
+        return 0
+    client = make_client()
+    settled = 0
+    for p in pending:
+        license_req, payment = _locked_request_and_payment(db, p.id, p.request_id)
+        outcome = settle_pending_payment(db, license_req, payment, client, final=is_stale(payment, now), ip=None)
+        db.commit()  # beklemede kalan için satır kilidini bırak
+        settled += outcome.kind != "beklemede"
+    return settled

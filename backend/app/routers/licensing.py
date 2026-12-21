@@ -852,6 +852,7 @@ class DailyJobResult:
     expired_count: int
     reminded_count: int
     payment_timeout_count: int
+    iyzico_settled_count: int = 0
 
 
 def process_license_expirations(
@@ -870,6 +871,11 @@ def process_license_expirations(
     Tek veritabanı işleminde yazar; e-postalar commit sonrasında gönderilir.
     """
     now = now or datetime.now(timezone.utc)
+    # Ödeme zaman aşımından ÖNCE: geri dönüşü kaybolmuş iyzico ödemeleri sonuçlandırılır; aksi hâlde
+    # parası alınmış bir talep "Süresi Doldu" yapılabilirdi. (Döngüsel içe aktarmayı önlemek için burada.)
+    from app.routers.payments_iyzico import reconcile_pending_iyzico_payments
+
+    iyzico_settled = reconcile_pending_iyzico_payments(db, now=now)
     today = as_of_date or now.astimezone(ISTANBUL).date()
     reminder_cutoff = today + timedelta(days=reminder_days)
     payment_deadline = now - timedelta(days=PAYMENT_TIMEOUT_DAYS)
@@ -969,5 +975,6 @@ def process_license_expirations(
         send_transactional_email(to_email=to_email, subject=subject, body=body)
 
     return DailyJobResult(
-        expired_count=expired_count, reminded_count=reminded_count, payment_timeout_count=timeout_count
+        expired_count=expired_count, reminded_count=reminded_count, payment_timeout_count=timeout_count,
+        iyzico_settled_count=iyzico_settled,
     )
