@@ -7,7 +7,7 @@ import logging
 import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from sqlalchemy import select
+from sqlalchemy import exists, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -21,6 +21,8 @@ from app.models.catalog import LicenseTerms, Work, WorkAuthor
 from app.models.enums import (
     ApprovalParty,
     IntendedUse,
+    PaymentFailureReason,
+    PaymentProvider,
     PaymentStatus,
     PermissionLevel,
     RecipientType,
@@ -47,7 +49,7 @@ from app.schemas.licensing import (
     RevenueSummaryResponse,
 )
 from app.services.payment_service import get_payment_adapter
-from app.services.revenue_service import calculate_revenue_shares
+from app.services.revenue_service import RevenueBreakdown, calculate_revenue_shares
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Lisanslama ve Ödeme"])
@@ -555,6 +557,140 @@ def accept_license_contract(
     assert loaded is not None
     return _serialize_request(loaded)
 
+IYZICO_ODEME_MESAJI = "Bu ortamda lisans bedeli iyzico test ödeme sayfasından ödenir."
+
+
+def payable_breakdown(license_req: LicenseRequest) -> RevenueBreakdown:
+    """Ödeme öncesi ortak kontroller (simülasyon /pay ve iyzico başlatma): talep "Ödeme Bekleniyor"
+    olmalı (UC-12 A3), bedel 0'dan büyük olmalı ve pay dağılımı hesaplanabilmeli. Pay dağılımı
+    karttan çekmeden önce hesaplanır: yapılandırma bozuksa (örn. yazar payları toplamı %100 değil)
+    kart hiç çekilmez."""
+    if license_req.status != RequestStatus.AWAITING_PAYMENT:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Bu talep ödeme beklemiyor.")
+    amount = license_req.terms.fee_amount
+    if amount <= Decimal("0"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Ücretsiz lisanslar için ödeme işlemi yapılmaz.",
+        )
+    try:
+        return calculate_revenue_shares(
+            total_amount=amount,
+            author_share_pct=license_req.terms.author_share_pct,
+            publisher_share_pct=license_req.terms.publisher_share_pct,
+            author_splits=[
+                (link.author_id, link.split_percent) for link in license_req.work.author_links
+            ],
+        )
+    except ValueError:
+        logger.error("Gelir payı hesaplanamadı: talep %s", license_req.id)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Eserin pay dağılımı geçersiz olduğu için ödeme alınamıyor. Yayınevi ile iletişime geçin.",
+        )
+
+
+def record_payment_failure(
+    db: Session,
+    *,
+    payment: Payment,
+    reason: PaymentFailureReason,
+    actor_user_id: int | None,
+    ip_address: str | None,
+) -> None:
+    """FR-4.7.10: denemeyi 'başarısız' ödeme kaydı olarak saklar ve işlem geçmişine yazar; talebin
+    durumu değişmez. Yeni ya da 'pending' bir ödeme kaydı alır; commit çağırana aittir."""
+    payment.status = PaymentStatus.FAILED
+    payment.failure_reason = reason
+    payment.completed_at = datetime.now(timezone.utc)
+    db.add(payment)
+    db.flush()
+    record_audit(
+        db,
+        actor_user_id=actor_user_id,
+        action="payment.failed",
+        entity_type="payment",
+        entity_id=payment.id,
+        new_value={"request_id": payment.request_id, "amount": str(payment.amount), "failure_reason": reason.value},
+        ip_address=ip_address,
+    )
+
+
+def finalize_payment_success(
+    db: Session,
+    *,
+    license_req: LicenseRequest,
+    payment: Payment,
+    breakdown: RevenueBreakdown,
+    actor_user_id: int | None,
+    ip_address: str | None,
+) -> License:
+    """FR-4.7.6 / BFR-23: ödeme + gelir payları + lisans + "Aktif" durumu tek işlemde (commit çağırana ait).
+    Yeni ya da 'pending' bir ödeme kaydı alır."""
+    payment.status = PaymentStatus.SUCCEEDED
+    payment.failure_reason = None
+    payment.completed_at = datetime.now(timezone.utc)
+    db.add(payment)
+    db.flush()
+
+    # Platform komisyonu (%15)
+    db.add(
+        RevenueShare(
+            payment_id=payment.id,
+            recipient_type=RecipientType.PLATFORM,
+            recipient_user_id=None,
+            recipient_org_id=None,
+            share_percent=breakdown.platform_share_percent,
+            amount=breakdown.platform_amount,
+        )
+    )
+    # Yayınevi payı
+    db.add(
+        RevenueShare(
+            payment_id=payment.id,
+            recipient_type=RecipientType.PUBLISHER,
+            recipient_user_id=None,
+            recipient_org_id=license_req.work.publisher_org_id,
+            share_percent=breakdown.publisher_share_percent,
+            amount=breakdown.publisher_amount,
+        )
+    )
+    # Yazar pay(lar)ı
+    for alloc in breakdown.author_allocations:
+        db.add(
+            RevenueShare(
+                payment_id=payment.id,
+                recipient_type=RecipientType.AUTHOR,
+                recipient_user_id=alloc.author_id,
+                recipient_org_id=None,
+                share_percent=alloc.effective_share_percent,
+                amount=alloc.amount,
+            )
+        )
+
+    old_status = license_req.status.value
+    transition_request_status(license_req, RequestStatus.ACTIVE)
+    lic = _create_active_license(db, license_req=license_req)
+
+    record_audit(
+        db,
+        actor_user_id=actor_user_id,
+        action="payment.succeeded",
+        entity_type="payment",
+        entity_id=payment.id,
+        old_value={"request_status": old_status},
+        new_value={
+            "request_id": license_req.id,
+            "request_status": license_req.status.value,
+            "license_number": lic.license_number,
+            "amount": str(payment.amount),
+            "platform_commission": str(breakdown.platform_amount),
+            "publisher_amount": str(breakdown.publisher_amount),
+        },
+        ip_address=ip_address,
+    )
+    return lic
+
 
 @router.post(
     "/api/license-requests/{request_id}/pay",
@@ -573,7 +709,6 @@ def pay_license_request(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lisans talebi bulunamadı.")
     if license_req.licensee_user_id != licensee_user.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=REQUEST_NOT_FOUND)
-
     # BFR-24: İdempotency kontrolü — aynı anahtarla gelen ikinci istek tekrar işlenmez
     existing_payment = db.scalar(
         select(Payment)
@@ -593,37 +728,13 @@ def pay_license_request(
             license=LicenseResponse.model_validate(license_req.license) if license_req.license else None,
             idempotent_replay=True,
         )
+    if ayarlar().odeme_saglayici != "simulasyon":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=IYZICO_ODEME_MESAJI)
 
-    if license_req.status != RequestStatus.AWAITING_PAYMENT:
-        # UC-12 A3
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Bu talep ödeme beklemiyor.")
-
+    breakdown = payable_breakdown(license_req)
     amount = license_req.terms.fee_amount
-    if amount <= Decimal("0"):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Ücretsiz lisanslar için ödeme işlemi yapılmaz.",
-        )
 
-    # Pay dağılımı karttan çekmeden önce hesaplanır: yapılandırma bozuksa (örn. yazar payları
-    # toplamı %100 değil) kart hiç çekilmez.
-    try:
-        breakdown = calculate_revenue_shares(
-            total_amount=amount,
-            author_share_pct=license_req.terms.author_share_pct,
-            publisher_share_pct=license_req.terms.publisher_share_pct,
-            author_splits=[
-                (link.author_id, link.split_percent) for link in license_req.work.author_links
-            ],
-        )
-    except ValueError:
-        logger.error("Gelir payı hesaplanamadı: talep %s", license_req.id)
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Eserin pay dağılımı geçersiz olduğu için ödeme alınamıyor. Yayınevi ile iletişime geçin.",
-        )
-
-    adapter = get_payment_adapter(payload.provider)
+    adapter = get_payment_adapter()
     charge_result = adapter.charge(
         request_id=license_req.id,
         amount=amount,
@@ -632,40 +743,22 @@ def pay_license_request(
         simulation_scenario=payload.simulation_scenario,
     )
 
-    now = datetime.now(timezone.utc)
+    payment = Payment(
+        request_id=license_req.id,
+        amount=amount,
+        currency=license_req.terms.currency,
+        provider=PaymentProvider.INTERNAL_SIMULATION,
+        provider_reference=charge_result.provider_reference,
+        idempotency_key=payload.idempotency_key,
+    )
+    ip = get_client_ip(request)
     if not charge_result.succeeded:
-        # BFR-22: Başarısız ödeme -> lisans aktif olmaz, neden kaydedilir, durum awaiting_payment kalır
-        failed_payment = Payment(
-            request_id=license_req.id,
-            amount=amount,
-            currency=license_req.terms.currency,
-            status=PaymentStatus.FAILED,
-            provider=payload.provider,
-            provider_reference=charge_result.provider_reference,
-            failure_reason=charge_result.failure_reason,
-            idempotency_key=payload.idempotency_key,
-            completed_at=now,
-        )
-        db.add(failed_payment)
-        db.flush()
-
-        record_audit(
-            db,
-            actor_user_id=licensee_user.id,
-            action="payment.failed",
-            entity_type="payment",
-            entity_id=failed_payment.id,
-            new_value={
-                "request_id": license_req.id,
-                "amount": str(amount),
-                "failure_reason": charge_result.failure_reason.value if charge_result.failure_reason else None,
-            },
-            ip_address=get_client_ip(request),
-        )
+        reason = charge_result.failure_reason or PaymentFailureReason.PROVIDER_ERROR
+        record_payment_failure(db, payment=payment, reason=reason, actor_user_id=licensee_user.id, ip_address=ip)
         db.commit()
-        db.refresh(failed_payment)
+        db.refresh(payment)
         return PaymentAttemptResponse(
-            payment=PaymentResponse.model_validate(failed_payment),
+            payment=PaymentResponse.model_validate(payment),
             request_status=license_req.status,
             license=None,
             idempotent_replay=False,
@@ -673,77 +766,10 @@ def pay_license_request(
             error_message=f"Ödeme alınamadı. {charge_result.error_message or ''}".strip(),
         )
 
-    # BFR-23: Tek ACID veritabanı işleminde Payment + RevenueShare + License + Active geçişi
     try:
-        succeeded_payment = Payment(
-            request_id=license_req.id,
-            amount=amount,
-            currency=license_req.terms.currency,
-            status=PaymentStatus.SUCCEEDED,
-            provider=payload.provider,
-            provider_reference=charge_result.provider_reference,
-            failure_reason=None,
-            idempotency_key=payload.idempotency_key,
-            completed_at=now,
-        )
-        db.add(succeeded_payment)
-        db.flush()
-
-        # Platform komisyonu (%15)
-        db.add(
-            RevenueShare(
-                payment_id=succeeded_payment.id,
-                recipient_type=RecipientType.PLATFORM,
-                recipient_user_id=None,
-                recipient_org_id=None,
-                share_percent=breakdown.platform_share_percent,
-                amount=breakdown.platform_amount,
-            )
-        )
-        # Yayınevi payı
-        db.add(
-            RevenueShare(
-                payment_id=succeeded_payment.id,
-                recipient_type=RecipientType.PUBLISHER,
-                recipient_user_id=None,
-                recipient_org_id=license_req.work.publisher_org_id,
-                share_percent=breakdown.publisher_share_percent,
-                amount=breakdown.publisher_amount,
-            )
-        )
-        # Yazar pay(lar)ı
-        for alloc in breakdown.author_allocations:
-            db.add(
-                RevenueShare(
-                    payment_id=succeeded_payment.id,
-                    recipient_type=RecipientType.AUTHOR,
-                    recipient_user_id=alloc.author_id,
-                    recipient_org_id=None,
-                    share_percent=alloc.effective_share_percent,
-                    amount=alloc.amount,
-                )
-            )
-
-        old_status = license_req.status.value
-        transition_request_status(license_req, RequestStatus.ACTIVE)
-        lic = _create_active_license(db, license_req=license_req)
-
-        record_audit(
-            db,
-            actor_user_id=licensee_user.id,
-            action="payment.succeeded",
-            entity_type="payment",
-            entity_id=succeeded_payment.id,
-            old_value={"request_status": old_status},
-            new_value={
-                "request_id": license_req.id,
-                "request_status": license_req.status.value,
-                "license_number": lic.license_number,
-                "amount": str(amount),
-                "platform_commission": str(breakdown.platform_amount),
-                "publisher_amount": str(breakdown.publisher_amount),
-            },
-            ip_address=get_client_ip(request),
+        lic = finalize_payment_success(
+            db, license_req=license_req, payment=payment, breakdown=breakdown,
+            actor_user_id=licensee_user.id, ip_address=ip,
         )
         db.commit()
     except Exception:
@@ -752,7 +778,7 @@ def pay_license_request(
 
     reloaded_payment = db.scalar(
         select(Payment)
-        .where(Payment.id == succeeded_payment.id)
+        .where(Payment.id == payment.id)
         .options(selectinload(Payment.revenue_shares))
         .execution_options(populate_existing=True)
     )
@@ -825,6 +851,7 @@ class DailyJobResult:
     expired_count: int
     reminded_count: int
     payment_timeout_count: int
+    iyzico_settled_count: int = 0
 
 
 def process_license_expirations(
@@ -840,9 +867,15 @@ def process_license_expirations(
     1. Bitiş tarihi geçmiş aktif lisansları "Süresi Doldu" yapar ve alıcıya bildirir.
     2. Sözleşme kabulünden 7 gün geçmiş "Ödeme Bekleniyor" talepleri "Süresi Doldu" yapar (BR-12).
     3. Bitişine 30 gün kalan aktif lisanslar için alıcıya bir kez hatırlatma gönderir.
-    Tek veritabanı işleminde yazar; e-postalar commit sonrasında gönderilir.
+    Önce bekleyen iyzico ödemeleri her biri kendi işleminde sonuçlandırılır; 1-3 tek veritabanı
+    işleminde yazılır; e-postalar commit sonrasında gönderilir.
     """
     now = now or datetime.now(timezone.utc)
+    # Ödeme zaman aşımından ÖNCE: geri dönüşü kaybolmuş iyzico ödemeleri sonuçlandırılır; aksi hâlde
+    # parası alınmış bir talep "Süresi Doldu" yapılabilirdi. (Döngüsel içe aktarmayı önlemek için burada.)
+    from app.routers.payments_iyzico import PENDING_STALE_AFTER, reconcile_pending_iyzico_payments
+
+    iyzico_settled = reconcile_pending_iyzico_payments(db, now=now)
     today = as_of_date or now.astimezone(ISTANBUL).date()
     reminder_cutoff = today + timedelta(days=reminder_days)
     payment_deadline = now - timedelta(days=PAYMENT_TIMEOUT_DAYS)
@@ -907,13 +940,33 @@ def process_license_expirations(
             LicenseRequest.status == RequestStatus.AWAITING_PAYMENT,
             LicenseRequest.contract_accepted_at.is_not(None),
             LicenseRequest.contract_accepted_at < payment_deadline,
+            # Alıcı şu an iyzico sayfasındaysa (token süresi dolmadı) talep kapatılmaz; ertesi gün
+            # kural uygulanır. İncelemedeki ya da süresi dolmuş bekleyen ödeme kuralı DURDURMAZ (BR-12).
+            ~exists().where(
+                Payment.request_id == LicenseRequest.id,
+                Payment.status == PaymentStatus.PENDING,
+                Payment.review_flagged_at.is_(None),
+                Payment.created_at > now - PENDING_STALE_AFTER,
+            ),
         )
-        .options(selectinload(LicenseRequest.licensee_user), selectinload(LicenseRequest.work))
+        .options(
+            selectinload(LicenseRequest.licensee_user),
+            selectinload(LicenseRequest.work),
+            selectinload(LicenseRequest.payments),
+        )
         .with_for_update(of=LicenseRequest)
         .execution_options(populate_existing=True)
     ).all()
 
     for req in overdue_payments:
+        unresolved = [p.id for p in req.payments if p.status == PaymentStatus.PENDING]
+        if unresolved:
+            # Para çekilmiş olabilir: ödeme elle sonuçlandırılmalı (çekildiyse iade)
+            logger.critical(
+                "Talep %s 7 gün kuralıyla Süresi Doldu; sonuçlanmamış ödeme(ler) %s — iyzico panelinden "
+                "kontrol edin, scripts/iyzico_odeme_sonuclandir.py ile sonuçlandırın (çekildiyse iade)",
+                req.id, unresolved,
+            )
         transition_request_status(req, RequestStatus.EXPIRED)
         record_audit(
             db,
@@ -932,7 +985,8 @@ def process_license_expirations(
                 f"Ödeme süresi doldu: {req.work.title}",
                 f"'{req.work.title}' eseri için lisans talebinizin ödemesi sözleşme kabulünden itibaren "
                 f"{PAYMENT_TIMEOUT_DAYS} gün içinde yapılmadığından talep kapatıldı. "
-                f"Yeniden lisans almak için yeni talep açabilirsiniz.\nTaleplerim: {app_url}/buyer",
+                + ("Kartınızdan tutar çekildiyse iade edilir. " if unresolved else "")
+                + f"Yeniden lisans almak için yeni talep açabilirsiniz.\nTaleplerim: {app_url}/buyer",
             )
         )
 
@@ -942,5 +996,6 @@ def process_license_expirations(
         send_transactional_email(to_email=to_email, subject=subject, body=body)
 
     return DailyJobResult(
-        expired_count=expired_count, reminded_count=reminded_count, payment_timeout_count=timeout_count
+        expired_count=expired_count, reminded_count=reminded_count, payment_timeout_count=timeout_count,
+        iyzico_settled_count=iyzico_settled,
     )

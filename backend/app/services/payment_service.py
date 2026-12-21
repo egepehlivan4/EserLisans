@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 import secrets
 
-from app.models.enums import PaymentFailureReason, PaymentProvider
+from app.models.enums import PaymentFailureReason
 
 
 @dataclass(frozen=True)
@@ -15,7 +15,7 @@ class PaymentChargeResult:
     error_message: str | None = None
 
 
-_FAILURE_MESSAGES: dict[PaymentFailureReason, str] = {
+FAILURE_MESSAGES: dict[PaymentFailureReason, str] = {
     PaymentFailureReason.INSUFFICIENT_FUNDS: "Ödeme reddedildi: yetersiz bakiye.",
     PaymentFailureReason.INVALID_CARD: "Ödeme reddedildi: hatalı kart bilgisi.",
     PaymentFailureReason.SUSPECTED_FRAUD: "Ödeme reddedildi: şüpheli işlem uyarısı.",
@@ -24,7 +24,7 @@ _FAILURE_MESSAGES: dict[PaymentFailureReason, str] = {
 
 
 class PaymentAdapter(ABC):
-    """Gerçek ortama geçişte yalnızca bu arayüzü uygulayan adaptör değiştirilir (BFR-21)."""
+    """Eşzamanlı ödeme adaptörü (dahili simülasyon, BFR-21)."""
 
     @abstractmethod
     def charge(
@@ -66,42 +66,12 @@ class InternalSimulationAdapter(PaymentAdapter):
             succeeded=False,
             provider_reference=f"SIM-FAIL-{secrets.token_hex(4).upper()}",
             failure_reason=reason,
-            error_message=_FAILURE_MESSAGES[reason],
+            error_message=FAILURE_MESSAGES[reason],
         )
 
 
-class IyzicoSandboxAdapter(PaymentAdapter):
-    """iyzico test (sandbox) adaptörü; prototip ve çevrimdışı testlerde güvenli sandbox yanıtı üretir."""
-
-    def charge(
-        self,
-        *,
-        request_id: int,
-        amount: Decimal,
-        currency: str,
-        idempotency_key: str,
-        simulation_scenario: str = "success",
-    ) -> PaymentChargeResult:
-        if simulation_scenario == "success":
-            return PaymentChargeResult(
-                succeeded=True,
-                provider_reference=f"IYZ-SBX-{request_id}-{secrets.token_hex(6).upper()}",
-            )
-
-        try:
-            reason = PaymentFailureReason(simulation_scenario)
-        except ValueError:
-            reason = PaymentFailureReason.PROVIDER_ERROR
-
-        return PaymentChargeResult(
-            succeeded=False,
-            provider_reference=f"IYZ-SBX-FAIL-{secrets.token_hex(4).upper()}",
-            failure_reason=reason,
-            error_message=_FAILURE_MESSAGES[reason],
-        )
-
-
-def get_payment_adapter(provider: PaymentProvider) -> PaymentAdapter:
-    if provider == PaymentProvider.IYZICO_SANDBOX:
-        return IyzicoSandboxAdapter()
+def get_payment_adapter() -> PaymentAdapter:
+    """Eşzamanlı /pay yalnızca dahili simülasyonla çalışır. iyzico sandbox iki aşamalıdır (Checkout Form:
+    başlat → iyzico sayfası → geri dönüş → sorgula) ve ayrı uç noktalardadır; sağlayıcıyı istemci değil
+    sunucu ayarı (ODEME_SAGLAYICI) seçer."""
     return InternalSimulationAdapter()

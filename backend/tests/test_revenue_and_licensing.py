@@ -310,7 +310,8 @@ def test_paid_license_end_to_end_failures_idempotency_and_expiration(
     assert acc.json()["status"] == "awaiting_payment"
 
     # BFR-22: Başarısız ödeme senaryoları (lisans aktif olmamalı)
-    for scenario in ("insufficient_funds", "invalid_card", "suspected_fraud"):
+    # Tablo 37: ödeme reddi 200 + "failed" (402 değil); dört FR-4.7.10 nedeni
+    for scenario in ("insufficient_funds", "invalid_card", "suspected_fraud", "provider_error"):
         fail_resp = client.post(
             f"/api/license-requests/{req_id}/pay",
             headers=lic_h,
@@ -328,7 +329,7 @@ def test_paid_license_end_to_end_failures_idempotency_and_expiration(
         assert body["license"] is None
         assert body["error_message"].startswith("Ödeme alınamadı.")
 
-    # Başarılı ödeme (iyzico_sandbox adaptörü ile — BFR-21, BFR-23)
+    # Başarılı ödeme (BFR-23). Sağlayıcıyı istemci seçemez: gönderilen "provider" yok sayılır
     pay_ok = client.post(
         f"/api/license-requests/{req_id}/pay",
         headers=lic_h,
@@ -341,6 +342,7 @@ def test_paid_license_end_to_end_failures_idempotency_and_expiration(
     assert pay_ok.status_code == 200, pay_ok.text
     pay_data = pay_ok.json()
     assert pay_data["payment"]["status"] == "succeeded"
+    assert pay_data["payment"]["provider"] == "internal_simulation"
     assert pay_data["request_status"] == "active"
     assert pay_data["license"]["license_number"].startswith("EL-")
     assert pay_data["idempotent_replay"] is False
@@ -350,7 +352,7 @@ def test_paid_license_end_to_end_failures_idempotency_and_expiration(
         f"/api/license-requests/{req_id}/pay",
         headers=lic_h,
         json={
-            "provider": "iyzico_sandbox",
+            "provider": "internal_simulation",
             "idempotency_key": "key-success-0001",
             "simulation_scenario": "success",
         },

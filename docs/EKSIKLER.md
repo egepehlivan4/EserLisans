@@ -119,6 +119,48 @@ Kullanıcı kuralı gereği yalnızca Kritik/Yüksek bulgular düzeltildi; aşa�
 | R11 | BHR r2 | `frontend/src/components/AuditLogSection.tsx` | Yalnızca yeni değer gösteriliyor (eski değer yok); iç içe değerler "[object Object]"; "organization" filtresi hiçbir kayda karşılık gelmiyor. | Eski → yeni gösterimi, `JSON.stringify`. |
 | R17 | Codex (son iki commit: `26d9503`, `9b868ec`) | `backend/tests/test_turkce_mesajlar.py` | Mesaj tarama testi, metni bir fonksiyon çağrısıyla üretilen `detail` ifadelerinin içeriğine bakmıyor; ileride böyle yazılan bir mesaj teknik terim içerse de test geçer. Bugün bu biçimde yalnızca `works.py`'deki iki `detail=str(exc)` var; metinleri `isbn_service.py`'deki `ValueError`'lardan geliyor ve test onları ayrıca tarıyor. | Desteklenmeyen mesaj ifadelerini testte hata olarak işaretlemek. |
 
+### 0.7 iyzico sandbox ödemesi (21.12.2026, dal `iyzico-sandbox`)
+
+| FR / NFR / BR | Durum | Not |
+|---|---|---|
+| 4.7.5 | T | iyzico Checkout Form: kart iyzico sayfasına girilir; geri dönüş yalnızca `token` taşır |
+| 4.7.6 | T | Başarı retrieve + imza + tutar + talep no doğrulanınca tek işlemde (`finalize_payment_success`, simülasyonla ortak). İmza formülü canlı ödenmiş işlemle doğrulandı |
+| 4.7.10 | T | Ret, sayfa açıkken kesin değildir (iyzico aynı sayfada yeni kartla denemeye izin verir); token süresi dolunca "ödeme yok" kanıtıyla `failed` + neden, durum "Ödeme Bekleniyor"da kalır, yeni deneme açılır |
+| 4.7.11 | T | Aynı anahtar ya da yeniden "öde" aynı sayfayı döndürür; aynı anda tek bekleyen ödeme; çift geri dönüş satır kilidi + kısmi benzersiz indeksle tek ödeme (PG testi) |
+| BR-12 | T | İncelemedeki ödeme 7 gün kuralını durdurmaz; talep "Süresi Doldu" olur, kritik günlük + e-posta |
+| BR-10 | T | Elle sonuçlandırma yönetici uç noktası değil, işletme betiği (`scripts/iyzico_odeme_sonuclandir.py`, gerekçe zorunlu, audit) |
+| NFR-EMN-5 | T | Ödeme penceresinde "Test ortamı: gerçek para çekilmez" |
+| NFR-KVKK-3 | T | iyzico'ya sabit sandbox alıcı bilgisi ve ödeme başına kimlik (`EL-ODEME-<no>`); kullanıcıdan TCKN/adres/telefon alınmaz |
+
+Canlı sandbox gözlemleri (21.12.2026, `backend/tests/fixtures/iyzico`, maskeli): ödenmiş işlem imzalı ve
+formülümüzle doğrulanıyor; reddedilen kart (10051) ve hiç ödenmemiş sayfa (5122) yanıtları **imzasız**;
+iyzico reddi kendi sayfasında gösterip geri dönüş göndermiyor; tüm yanıtlar HTTP 200. Sayfa süresi dolduktan sonra (≈37 dk) ödenmiş
+token hâlâ imzalı SUCCESS, reddedilen FAILURE 10051, ödenmemiş 5122 döndürüyor; 5122 ödenmiş işlemde görülmedi.
+Aynı sayfada önce reddedilip sonra ödenen işlemde retrieve son denemeyi (imzalı SUCCESS) döndürüyor.
+
+Bilinen sınırlar ve açık maddeler:
+- Ret ve hata yanıtları imzasız olduğundan "başarısız" kararı imzaya değil, token süresinin dolmasına ve
+  bağlamaya dayanır: 5122 bizim token'ımızla yapılan kimliği doğrulanmış sorgunun cevabıdır (yanıtta token
+  yok; conversationId yalnızca yankıdır), FAILURE'da token ve basketId eşleşmelidir. Geri dönüş gelmişse
+  ret kanıt sayılmaz. Ret, token süresi (35 dk) dolduktan sonra kesinleşebilir: alıcı yeniden "öde" derse
+  hemen, aksi hâlde bir sonraki günlük görevde (en geç ≈24 saat).
+- iyzico webhook'u yok (herkese açık HTTPS ister); kayıp geri dönüş başlatmada ve günlük görevde retrieve ile sonuçlanır.
+- İade uç noktası yok: ödenmiş ama lisans açılamayan ödeme incelemeye alınır, iade iyzico panelinden yapılıp betikle `basarisiz` işaretlenir.
+- "Ödemeniz alınamadı" e-postası Tablo 35'te yok; incelemedeki ödeme için verilen "e-postayla bildirilecek" sözü nedeniyle eklendi.
+- **Açık (Codex r3, sahip kararıyla düzeltilmedi):** 5122 yanıtı token/sepet numarası taşımaz; "ödeme yok"
+  kanıtı olarak bağlaması kendi token'ımızla yaptığımız kimliği doğrulanmış sorgudur. Ödenmiş token canlıda
+  süre dolduktan sonra (≈39 dk) ve ret-sonra-başarıda imzalı SUCCESS döndürdü; geri dönüş gelmişse 5122 kanıt
+  sayılmaz. Doğrulanmamış: ≈24 saat sonra ödenmiş token'ın yanıtı (günlük görevin sorduğu yaş).
+- **Açık (BHR r4, MINOR):** betik, doğrulanamamış SUCCESS'te `basarisiz`ı `--iade-edildi` olmadan yazabiliyor;
+  iyzico "ödeme yok" derken `basarili`yı reddetmiyor, doğrulanmamış SUCCESS'te paymentId'yi ve fraudStatus -1'i
+  denetlemiyor; iyzico sorgu sonucunu operatöre göstermiyor. `callback_received_at` settle hata verirse
+  kayboluyor. Süresi dolmuş talepte incelemede olmayan bekleyen ödeme için de "e-postayla bildirilecek" notu
+  çıkıyor (o durumda e-posta gitmiyor). NIT: model → router tembel içe aktarımı; kayıp geri dönüşün "öde"de
+  sonuçlanmasında `idempotent_replay=True`.
+- **Ölçülmedi:** 3DS bilerek başarısız olunca iyzico'nun geri dönüş gönderip göndermediği (gönderirse ödeme
+  incelemeye düşer); 3DS sayfası açıkken retrieve; 1800 sn sonra sayfanın ödeme alıp almadığı.
+- Şekil 12'deki `402 Ödeme alınamadı` Tablo 37 ile çelişiyor (uygulama 200 + `failed` döner); şekil güncellenecek.
+
 ---
 
 **Özet:** Kod 27.11.2026'da raporun **v1.0** sürümüne göre yazılmış; v1.1/v1.2'de gelen değişiklikler (yayınevi onayının kaldırılması, hesap askıya alma, 10 deneme/5 dk hız sınırı, 7 günlük ödeme süresi, yeni CSV sütunları, Sistem Yöneticisi gizliliği — BR-10) koda işlenmemiş. Testler yeşil, kapsam hedefin üstünde; ama birçok "Yüksek" öncelikli ister rapora uymuyor ve `docker compose up` sistemi ayağa kaldırmıyor (yalnızca veritabanı var).
