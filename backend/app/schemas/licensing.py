@@ -47,7 +47,7 @@ class ContractAcceptRequest(BaseModel):
 
 
 class PaymentExecuteRequest(BaseModel):
-    provider: PaymentProvider = PaymentProvider.INTERNAL_SIMULATION
+    # Sağlayıcıyı istemci seçmez (ODEME_SAGLAYICI); eski istemcilerin gönderdiği "provider" yok sayılır.
     idempotency_key: str = Field(min_length=8, max_length=64)
     simulation_scenario: Literal[
         "success",
