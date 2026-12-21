@@ -119,6 +119,22 @@ Kullanıcı kuralı gereği yalnızca Kritik/Yüksek bulgular düzeltildi; aşa�
 | R11 | BHR r2 | `frontend/src/components/AuditLogSection.tsx` | Yalnızca yeni değer gösteriliyor (eski değer yok); iç içe değerler "[object Object]"; "organization" filtresi hiçbir kayda karşılık gelmiyor. | Eski → yeni gösterimi, `JSON.stringify`. |
 | R17 | Codex (son iki commit: `26d9503`, `9b868ec`) | `backend/tests/test_turkce_mesajlar.py` | Mesaj tarama testi, metni bir fonksiyon çağrısıyla üretilen `detail` ifadelerinin içeriğine bakmıyor; ileride böyle yazılan bir mesaj teknik terim içerse de test geçer. Bugün bu biçimde yalnızca `works.py`'deki iki `detail=str(exc)` var; metinleri `isbn_service.py`'deki `ValueError`'lardan geliyor ve test onları ayrıca tarıyor. | Desteklenmeyen mesaj ifadelerini testte hata olarak işaretlemek. |
 
+### 0.7 iyzico sandbox ödemesi (21.12.2026, dal `iyzico-sandbox`)
+
+| FR / NFR | Durum | Not |
+|---|---|---|
+| 4.7.5 | T | iyzico Checkout Form: kart iyzico sayfasına girilir; geri dönüş yalnızca `token` taşır |
+| 4.7.6 | T | Başarı retrieve + imza + tutar + talep no doğrulanınca tek işlemde (`finalize_payment_success`, simülasyonla ortak) |
+| 4.7.10 | T | Red: `failed` + neden, durum "Ödeme Bekleniyor"da kalır, yeniden denenebilir |
+| 4.7.11 | T | Aynı anahtar yeni ödeme açmaz; çift geri dönüş satır kilidi + kısmi benzersiz indeksle tek ödeme (PG testi) |
+| NFR-EMN-5 | T | Ödeme penceresinde "Test ortamı: gerçek para çekilmez" |
+| NFR-KVKK-3 | T | iyzico'ya sabit sandbox alıcı bilgisi; kullanıcıdan TCKN/adres/telefon alınmaz |
+
+Bilinen sınırlar: iyzico webhook'u yok (herkese açık HTTPS ister; kayıp geri dönüş başlatmada ve günlük
+görevde retrieve ile sonuçlanır); iade uç noktası yok (ödenmiş ama süresi dolmuş talep elle iade edilir);
+retrieve imza formülü canlı sandbox'ta ödenmiş bir işlemle ayrıca doğrulanmalıdır. Şekil 12'deki
+`402 Ödeme alınamadı` Tablo 37 ile çelişiyor (uygulama 200 + `failed` döner); şekil güncellenecek.
+
 ---
 
 **Özet:** Kod 27.11.2026'da raporun **v1.0** sürümüne göre yazılmış; v1.1/v1.2'de gelen değişiklikler (yayınevi onayının kaldırılması, hesap askıya alma, 10 deneme/5 dk hız sınırı, 7 günlük ödeme süresi, yeni CSV sütunları, Sistem Yöneticisi gizliliği — BR-10) koda işlenmemiş. Testler yeşil, kapsam hedefin üstünde; ama birçok "Yüksek" öncelikli ister rapora uymuyor ve `docker compose up` sistemi ayağa kaldırmıyor (yalnızca veritabanı var).
