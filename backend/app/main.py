@@ -15,7 +15,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.config import ayarlar
 from app.core.validation_errors import http_exception_handler, validation_exception_handler
 from app.database import get_db
-from app.routers import admin, auth, licensing, reports, works
+from app.routers import admin, auth, licensing, payments_iyzico, reports, works
 
 logging.basicConfig(level=logging.INFO)  # e-posta bildirimleri geliştirme ortamında terminale yazılır
 
@@ -95,6 +95,7 @@ app.include_router(auth.router)
 app.include_router(admin.router)
 app.include_router(works.router)
 app.include_router(licensing.router)
+app.include_router(payments_iyzico.router)
 app.include_router(reports.router)
 
 

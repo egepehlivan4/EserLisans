@@ -249,6 +249,8 @@ export interface Payment {
   failure_reason: PaymentFailureReason | null;
   idempotency_key: string;
   completed_at: string | null;
+  review_flagged_at?: string | null; // iyzico: ödeme incelemede
+  page_resumable?: boolean; // iyzico: aynı ödeme sayfasına dönülebilir
   created_at: string;
   revenue_shares: RevenueShare[];
 }
@@ -259,6 +261,17 @@ export interface PaymentAttemptResponse {
   license: License | null;
   idempotent_replay: boolean;
   error_message: string | null;
+}
+
+// iyzico sandbox Checkout Form: kart bilgisi iyzico'nun sayfasına girilir (FR-4.7.5)
+export interface IyzicoInitializeResponse extends PaymentAttemptResponse {
+  payment_page_url: string | null;
+}
+
+export type PaymentProviderSetting = 'simulasyon' | 'iyzico';
+
+export interface PaymentConfig {
+  saglayici: PaymentProviderSetting;
 }
 
 export interface LicenseRequest {

@@ -1,0 +1,24 @@
+{
+  "odeme_id": 2,
+  "talep_id": 2,
+  "kayit_durumu": "pending",
+  "sorgu_zamani": "2026-12-21T16:20:05.715298+00:00",
+  "odeme_yasi_dk": 37.6,
+  "imza_var": false,
+  "imza_dogru": null,
+  "yanit": {
+    "status": "failure",
+    "errorCode": "10051",
+    "errorMessage": "Kart limiti yetersiz, yetersiz bakiye",
+    "errorGroup": "NOT_SUFFICIENT_FUNDS",
+    "locale": "tr",
+    "systemTime": 1797870006328,
+    "conversationId": "ODEME-2",
+    "paymentId": "39471194",
+    "basketId": "TALEP-2",
+    "token": "dfc28a52-a23a-4f1f-9db0-02bdfb2ef5bb",
+    "paymentStatus": "FAILURE"
+  },
+  "not": "Reddedilmiş, ödenmemiş token, süre dolduktan sonra: imzasız FAILURE 10051.",
+  "kaynak": "iyzico sandbox, canlı retrieve (2026-12-21, ikinci sorgu); kart/kimlik alanları maskelendi, imza alanları korunur"
+}

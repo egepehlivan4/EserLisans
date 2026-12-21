@@ -20,10 +20,12 @@ def run_once() -> None:
     with OturumFabrikasi() as db:
         result = process_license_expirations(db)
     logger.info(
-        "Günlük görev tamamlandı: %d lisans süresi doldu, %d ödeme zaman aşımı, %d hatırlatma.",
+        "Günlük görev tamamlandı: %d lisans süresi doldu, %d ödeme zaman aşımı, %d hatırlatma, "
+        "%d bekleyen iyzico ödemesi sonuçlandı.",
         result.expired_count,
         result.payment_timeout_count,
         result.reminded_count,
+        result.iyzico_settled_count,
     )
 
 
