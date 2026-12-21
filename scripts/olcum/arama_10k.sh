@@ -17,7 +17,7 @@ for a in "$@"; do
 done
 yedek=${yedek:-$(ls -t yedekler/eserlisans_*.dump 2>/dev/null | head -1)}
 if [[ -z "$yedek" || ! -f "$yedek" ]]; then
-    echo "Yedek bulunamadı. Önce: docker compose exec backup sh /yedekle.sh --simdi" >&2
+    echo "Yedek bulunamadı. Önce: docker compose exec backup sh /betikler/yedekle.sh --simdi" >&2
     exit 1
 fi
 
