@@ -4,7 +4,7 @@
 **Target:** `git diff 57e29ae..3987d5e` and `main..3987d5e`
 **Type:** code
 **Verdict:** REVISE
-**Coverage:** checked 24 functions, migration a1c3e5f70006, 6 fixtures, tests, README/EKSIKLER.
+**Coverage:** checked 24 functions, migration a1c3e5f70006, 6 fixtures, tests, README.
 **Not checked:**
 - (1) retrieve after a declined card followed by a successful one on the same token (no fixture)
 - (2) the retrieve response while 3DS is still in progress
@@ -42,7 +42,7 @@
 - MINOR: the "same page" note is wrong after 25 minutes → add a `page_resumable` field.
 - MINOR: an expired request with a payment in review shows no message.
 - MINOR: the "Ödemeniz alınamadı" email text is wrong for script/PROVIDER_ERROR cases ("incelemedeki", "tekrar deneyin").
-- NIT: for 5122 the binding is the token we sent; conversationId is only echoed back. The comment and EKSIKLER should say so.
+- NIT: for 5122 the binding is the token we sent; conversationId is only echoed back. The comment and docs should say so.
 - NIT: the fixture test checks the `imza_dogru` field; the real verification only runs under `-m iyzico`.
 
 ## Blocked

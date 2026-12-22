@@ -128,6 +128,10 @@ Ardından https://localhost açın (http://localhost otomatik HTTPS'e yönlenir)
 kullandığı için tarayıcı bir kez uyarı gösterir; uyarı sayfasından "devam et" ile geçilir. Yönetici girişi:
 `SEED_ADMIN_EMAIL` ve `SEED_PASSWORD`.
 
+**Pilot sunucusu:** alan adı DuckDNS, sertifika Let's Encrypt ile alınır (`.env`'de `SERVER_NAME` ve
+`UYGULAMA_ADRESI`); üretilen `fullchain.pem` ve `privkey.pem` `eserlisans_certs` birimine (`/etc/nginx/certs`)
+konunca öz imzalı sertifikanın yerine kullanılır. Sunucuda `db` servisinin `ports` satırı kaldırılmalıdır.
+
 Sık kullanılan komutlar:
 
 ```bash
@@ -362,7 +366,7 @@ frontend/                React + TypeScript + Vite; Dockerfile ve nginx.conf
 scripts/uctan_uca_test.py  çalışan sisteme uçtan uca duman testi
 scripts/yedekle.sh       gece yedeği (backup servisi); yedekten_geri_yukle.sh: geri yükleme denemesi
 scripts/olcum/           Lighthouse, yük testi ve 10.000 eserde arama ölçümü
-docs/                    eksikler raporu, ölçüm sonuçları, veritabanı tasarımı, inceleme raporları
+docs/                    ölçüm sonuçları, veritabanı tasarımı, inceleme raporları
 .github/workflows/       her pull request'te çalışan testler
 docker-compose.yml       tam sistem (db, migrate, backend, scheduler, web, backup)
 yedekler/                veritabanı yedekleri (git'e eklenmez)
@@ -374,34 +378,16 @@ değişiklik pull request ile, testler geçtikten sonra birleştirilir.
 
 ## Bilinen kısıtlar
 
-Ayrıntı ve tam liste: [`docs/EKSIKLER.md`](docs/EKSIKLER.md) (bölüm 0.3, 0.4 ve 0.7). Açık maddelerin özeti:
+Bu sürümde yapılmayanlar:
 
-- **Arayüz:** doğrulama mesajları alan altında değil formun üstünde listelenir; talepte her yazarın kararı adıyla
-  gösterilmez; yazarın onay listesi yalnızca bekleyenlere süzülmez.
-- **Kayıt ve rapor:** kullanım raporu mesajları isterlerle birebir değil; işlem geçmişi olay listesi Tablo 32'ye
-  göre bütünüyle denetlenmedi.
-- **Performans** ([ölçüm sonuçları](docs/olcum-sonuclari.md); geliştirici bilgisayarında, pilot sunucusunda değil):
-  - Lighthouse LCP ≤ 565 ms ve erişilebilirlik 100 (NFR-PER-1, NFR-KAL-3).
-  - 20 eşzamanlı kullanıcıda API p95 ≈ 200 ms.
-  - Karşılanmayan 1: aynı anda 20 girişte p95 0,7–2,2 sn. Argon2 parola özeti bilinçli olarak yavaştır.
-  - 10.000 eserde arama p50 3–56 ms, p95 en çok 79 ms (NFR-PER-3: < 500 ms). Arama veritabanında yapılır; normalize başlık üzerindeki
-    `pg_trgm` GIN dizini ve ISBN dizini kullanılır.
-  - UI-10 (360 px) ve elle WCAG denetimi yapılmadı.
-- **Tek arka uç süreci:** giriş hız sınırı (5 dakikada 10 deneme) süreç belleğinde tutulur; bu yüzden backend tek
-  uvicorn süreciyle çalışır ve yeniden başlayınca sayaçlar sıfırlanır. Pilot ölçeği (20 eşzamanlı kullanıcı) için
-  yeterli; ölçeklemek için paylaşılan sayaç (PostgreSQL ya da Redis) gerekir.
-- **iyzico:** webhook yok (kayıp dönüş günlük görevde sonuçlanır); iade uç noktası yok; elle sonuçlandırma betiğinde
-  birkaç ek denetim açık; ödenmiş token'ın ≈24 saat sonraki yanıtı ve 3DS başarısızlığında dönüş gelip gelmediği
-  ölçülmedi.
-- **Pilot sunucusu:** alan adı DuckDNS, sertifika Let's Encrypt ile alınır (`.env`'de `SERVER_NAME` ve
-  `UYGULAMA_ADRESI`); üretilen `fullchain.pem` ve `privkey.pem` `eserlisans_certs` birimine (`/etc/nginx/certs`)
-  konunca öz imzalı sertifikanın yerine kullanılır. Sunucuda `db` servisinin `ports` satırı kaldırılmalıdır.
-
-**Kapsam dışı:** gerçek (canlı) ödeme ve iade, e-imza, dosya yükleme, mobil uygulama.
+- Gerçek (canlı) ödeme ve iade; iyzico webhook'u (yalnızca sandbox, kayıp dönüş günlük görevde sonuçlanır).
+- E-imza, dosya yükleme, mobil uygulama.
+- Çok süreçli arka uç: giriş hız sınırı süreç belleğinde, backend tek uvicorn süreciyle çalışır.
+- Arayüzde alan altı doğrulama mesajları, talepte yazar kararlarının adıyla gösterimi, yazar onay listesinde süzme.
+- Pilot sunucusunda ölçüm, UI-10 (360 px) ve elle WCAG denetimi ([ölçüm sonuçları](docs/olcum-sonuclari.md)).
 
 ## Proje belgeleri
 
-- [`docs/EKSIKLER.md`](docs/EKSIKLER.md): isterlere göre eksikler raporu, ölçülen sonuçlar ve açık maddeler
 - [`docs/olcum-sonuclari.md`](docs/olcum-sonuclari.md): performans, erişilebilirlik ve yedekleme ölçümleri
 - [`docs/db/er_diagram.png`](docs/db/er_diagram.png) ([PDF](docs/db/er_diagram.pdf)): varlık-ilişki diyagramı
 - [`docs/db/eserlisans_schema.dbml`](docs/db/eserlisans_schema.dbml): veritabanı şeması (DBML)

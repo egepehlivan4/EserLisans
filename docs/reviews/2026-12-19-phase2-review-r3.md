@@ -13,7 +13,7 @@
 ## Findings
 
 ### MINOR / NIT
-- MINOR docs/EKSIKLER.md 0.5 — promised an r3 result that was not there; Codex r3 not mentioned (fixed in the docs update after Codex r4).
+- MINOR known-gaps report — promised an r3 result that was not there; Codex r3 not mentioned (fixed in the docs update after Codex r4).
 - MINOR PublisherPanel.tsx — "Yazar Davet Et" shows on every pending work with default 50 %, but new works already allocate 100 %, so the invite almost always gets 422. Suggest returning the free share and showing the button only when it is > 0.
 - MINOR licensing.py:602-616 — no regression test proves the card is not charged when splits are invalid.
 - MINOR works.py invite — no check whether the e-mail already belongs to a registered account (FR-4.2.8/4.2.9 are enforced only in create_work); such an invitation can never be accepted and blocks approval until it expires (14 days).

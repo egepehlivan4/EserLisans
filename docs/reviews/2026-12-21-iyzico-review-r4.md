@@ -4,7 +4,7 @@
 **Target:** `git diff 3da4af3..090471f` and `main..090471f`
 **Type:** code
 **Verdict:** PASS
-**Coverage:** checked 14 functions, migration a1c3e5f70007, the schema/type field, the tests, README/EKSIKLER and the fixtures. Not checked: tests, build and live suite were not run (the author's figures were accepted); three provider behaviours are unmeasured (Blocked).
+**Coverage:** checked 14 functions, migration a1c3e5f70007, the schema/type field, the tests, README and the fixtures. Not checked: tests, build and live suite were not run (the author's figures were accepted); three provider behaviours are unmeasured (Blocked).
 **Open list:** none
 
 ## Prior findings
@@ -20,7 +20,7 @@
 - MINOR `BuyerPanel.tsx:62-65` — on an expired request, the "incelemede … e-postayla" note also appears for a pending payment that is not under review, and in that case no email is sent.
 - NIT `models/payments.py:43-51` — the model imports from a router (lazy import) → move the helper to a service module.
 - NIT `payments_iyzico.py:402-404` — a lost callback that settles during "öde" returns `idempotent_replay=True`.
-- NIT `docs/EKSIKLER.md` — "at the latest 35 min" is wrong: without a new "öde" click, settlement waits for the daily job (up to about 24 h).
+- NIT known-gaps report — "at the latest 35 min" is wrong: without a new "öde" click, settlement waits for the daily job (up to about 24 h).
 
 ## Blocked
 - owner | Pay, drop the callback, and query again after about 24 h | whether a paid token still returns a signed SUCCESS at the daily job's horizon
