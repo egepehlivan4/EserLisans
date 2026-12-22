@@ -95,14 +95,16 @@ services:
   backup:
     image: postgres:18   # db ile aynı sürüm: pg_dump/pg_restore uyumlu
     restart: unless-stopped
-    entrypoint: ["sh", "/yedekle.sh", "--dongu"]
+    entrypoint: ["sh", "/betikler/yedekle.sh", "--dongu"]
     environment:
       PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD .env içinde olmalı}
       TZ: Europe/Istanbul
       YEDEK_SAATI: ${YEDEK_SAATI:-03:00}
       YEDEK_SAKLAMA_GUN: ${YEDEK_SAKLAMA_GUN:-7}
     volumes:
-      - ./scripts/yedekle.sh:/yedekle.sh:ro
+      # Klasör bağlanır, tek dosya değil: git dosyayı silip yeniden yazınca (dal değişimi) tek dosya bağlaması
+      # eski dosyada kalıyor ve yedek alınamıyordu (21.12.2026).
+      - ./scripts:/betikler:ro
       - ./yedekler:/yedekler   # depoya girmez (.gitignore); sunucu dışı kopya elle alınır (README)
     depends_on:
       db:

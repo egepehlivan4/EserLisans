@@ -1,7 +1,7 @@
 #!/bin/sh
 # Veritabanı tam yedeği (NFR-EMN-1). docker-compose "backup" servisinde çalışır:
 #   --dongu  her gün YEDEK_SAATI'nde (varsayılan 03:00, Europe/Istanbul) yedek alır
-#   --simdi  hemen bir yedek alır:  docker compose exec backup sh /yedekle.sh --simdi
+#   --simdi  hemen bir yedek alır:  docker compose exec backup sh /betikler/yedekle.sh --simdi
 # Dosya: /yedekler/eserlisans_YYYY-MM-DD_SSDD.dump (pg_dump özel biçim; pg_restore ile açılır).
 # Başarılı yedekten sonra YEDEK_SAKLAMA_GUN günden (varsayılan 7) eski yedekler silinir.
 # Yedekler kişisel veri içerir: dosyalar yalnızca sahibine okunur (umask 077).
