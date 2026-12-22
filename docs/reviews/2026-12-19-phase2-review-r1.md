@@ -3,7 +3,7 @@
 **Date:** 2026-12-19
 **Target:** `git diff main...HEAD` (branch phase2-v12-uyum, 59 files)
 **Type:** code
-**Context read:** docs/isterler.pdf (text extract), docs/EKSIKLER.md section 0 (HEAD b05306a)
+**Context read:** docs/isterler.pdf (text extract), the known-gaps report (HEAD b05306a)
 **Verdict:** REVISE
 **Coverage:** checked 34 functions/requirements; not_checked: panel UI behaviour (skimmed for API calls only), types/index.ts, turkce.py, schemas/reports.py, test bodies line by line; no tests or containers run by the reviewer
 **Open list:** revenue_service.py:91-101 — r1; licensing.py:725 + reports.py:207-222 — r1; licensing.py:931-947 — r1
@@ -31,4 +31,4 @@
 
 ## Summary
 
-Three defects block the push: a negative author share on tiny multi-author fees (Kritik), the unredacted `platform_commission` in the audit log, and the admin's mass-expiry endpoint (both Yüksek). The rest are MINOR and go to the "review notları" in EKSIKLER.md.
+Three defects block the push: a negative author share on tiny multi-author fees (Kritik), the unredacted `platform_commission` in the audit log, and the admin's mass-expiry endpoint (both Yüksek). The rest are MINOR and are recorded as known review notes.

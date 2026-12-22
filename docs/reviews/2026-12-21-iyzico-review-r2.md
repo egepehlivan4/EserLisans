@@ -4,7 +4,7 @@
 **Target:** `git diff 20dae7f..57e29ae` (fixes) and `main..57e29ae`
 **Type:** code
 **Verdict:** REVISE
-**Coverage:** checked 21 functions + 14 new/changed tests, migration, README/EKSIKLER diff. Not checked: live iyzico behaviour (BLOCKED).
+**Coverage:** checked 21 functions + 14 new/changed tests, migration, README diff. Not checked: live iyzico behaviour (BLOCKED).
 **Open list:** BHR-M1 (stale path) — r1; BHR-M3 (live fixture, BLOCKED) — r1; R2-M1 stale fallback — r2; R2-M2 held state has no exit — r2
 
 ## Prior findings

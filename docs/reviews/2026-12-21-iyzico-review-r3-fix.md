@@ -22,7 +22,7 @@ Live data (owner test, 2026-12-21): on a single page, card 4111…1129 was decli
   - "incelemedeki" only when the payment was under review.
   - For a script/PROVIDER_ERROR failure, "Ödeme işlemi tamamlanamadı."
   - "Yeniden ödeme" is suggested only while the request is awaiting payment; otherwise "yeni talep".
-- **NIT, 5122 binding wording:** fixed in the `_no_payment_evidence` docstring, README and EKSIKLER.
+- **NIT, 5122 binding wording:** fixed in the `_no_payment_evidence` docstring and README.
 - **NIT, fixture test name:** renamed; its docstring says the signature is verified only in the live test.
 - **Test isolation:** two tests that settled through a callback (iyzico sends no callback for a decline or an unpaid page) now go through the daily-job path. Otherwise the new guard alone would have made them pass, and the binding checks would not be tested on their own.
 

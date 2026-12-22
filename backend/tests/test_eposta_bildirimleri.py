@@ -794,7 +794,7 @@ def test_kodda_tablo_35_disinda_eposta_cagrisi_yok():
         "routers/works.py": 3,  # davet, onay bekleyen eser, yazar kararı
         "routers/licensing.py": 5,  # aktifleşti, yeni talep, onay, ret, günlük görev
         # incelemedeki iyzico ödemesi başarısız sonuçlandı (Tablo 35 dışı; alıcıya "e-postayla
-        # bildirilecek" sözü verildiği için, EKSIKLER 0.7)
+        # bildirilecek" sözü verildiği için)
         "routers/payments_iyzico.py": 1,
         "routers/reports.py": 2,  # kullanım raporu (yayınevi, yazarlar)
     }

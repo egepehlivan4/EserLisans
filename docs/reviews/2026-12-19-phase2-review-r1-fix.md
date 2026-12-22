@@ -8,5 +8,5 @@
 ## Adjusted
 - Tie-break: the reviewer's sketch favoured the first author on ties; it was changed to the later author so the hand-computed B7 scenario (0,04 TL, 50/50) keeps its documented result.
 
-## Deferred (MINOR/LOW/MEDIUM — per the user's rule they go to EKSIKLER.md "Review notları")
+## Deferred (MINOR/LOW/MEDIUM — per the user's rule they are recorded as known review notes)
 - BHR MINOR ×7 + NIT ×1, Codex MEDIUM ×3 (403 leaks in works.py and reports.py; NULL `contract_accepted_at` for pre-existing awaiting_payment rows) and Codex LOW ×1 (default password in db_roles.sql).

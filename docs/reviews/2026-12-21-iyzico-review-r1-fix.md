@@ -12,7 +12,7 @@ Snapshot before fixes: `20dae7f`. Shared root cause of BHR MAJOR 1-3 and Codex M
   - Tests: `test_dogrulanamayan_basari_*` (6), `test_fraud_durumu` (3), `test_kesin_olmayan_sonuc_*` (3), `test_odeme_alindi_ama_*`, `test_gunluk_gorev_bekleyen_odemesi_olan_talebi_*`.
 - **BHR MAJOR 2 + Codex MAJOR 1** (failure result unsigned): `_failure_verified`. A failure without a signature, or one that does not match, is not final. Test: `test_dogrulanamayan_ret_failed_yazmaz` (3).
 - **BHR MAJOR 3** (the test signs with the production helper): FakeIyzico now builds the signature text without the production code (field order written out by hand, prices via `Decimal.normalize`). The real-formula risk is now fail-safe: a mismatch leaves the payment pending; it cannot corrupt the record. The live fixture is BLOCKED (below).
-- **Codex MAJOR 2** (`EL-U<user id>` can be linked to the user): `buyer_id = EL-ODEME-<payment id>`. README and EKSIKLER updated.
+- **Codex MAJOR 2** (`EL-U<user id>` can be linked to the user): `buyer_id = EL-ODEME-<payment id>`. README updated.
 - **Codex MINOR** (port): `_is_iyzico_page` and the frontend `isIyzicoPaymentPage` reject any port other than the default. Test: `bad_port`, `bad_host`.
 - **BHR MINOR** reconcile error isolation: each payment is handled in try/except + rollback; the `licensing.py` docstring is corrected; the mode check now runs before the query. Test: `test_gunluk_gorev_bir_odemenin_hatasi_*`.
 - **BHR MINOR** resume: `payments.provider_page_url` (in the same unpushed migration). On a new "öde" while a payment is pending, the same page is returned. Test: `test_initialize_ayni_anahtar_ve_yeni_deneme_ayni_sayfaya_doner`, `test_bekleyen_sonucu_dogrulanamiyorsa_yeni_deneme_409`.

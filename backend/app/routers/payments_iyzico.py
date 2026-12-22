@@ -144,7 +144,7 @@ def _verification_problems(resp: dict, payment: Payment, license_req: LicenseReq
 
 def send_payment_failed_email(license_req: LicenseRequest, *, detail: str, in_review: bool) -> None:
     """İncelemedeki ya da elle sonuçlandırılan ödeme başarısız: alıcıya "e-postayla bildirilecek" sözü
-    (Tablo 35 dışı, EKSIKLER 0.7). Yalnızca talep hâlâ ödeme bekliyorsa gönderilir: talep Aktif (başka bir
+    (Tablo 35 dışı). Yalnızca talep hâlâ ödeme bekliyorsa gönderilir: talep Aktif (başka bir
     ödemeyle) ya da sonuçlanmışsa "ödemeniz alınamadı" yanıltıcıdır; o zaman yalnızca denetim kaydı kalır
     (çağıran yazar)."""
     if license_req.status != RequestStatus.AWAITING_PAYMENT:

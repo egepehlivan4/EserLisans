@@ -74,7 +74,7 @@ Parolalar argon2id ile saklanır (`argon2-cffi` varsayılanları: 3 geçiş, 64 
 - **2 CPU'da:** aynı iş yaklaşık 5 kat daha az işlemciye düşer; son girişler 2 saniyeye yaklaşır (p95 2.151 ms).
 - **Değişkenlik:** aynı gün önceki bir Mac ölçümünde p95 509 ms çıktı; 20 örnekli bir ani yükte değer bilgisayarın o anki yüküne bağlı.
 
-Değerlendirme: giriş dış servise gitmediği için NFR-PER-2 kapsamında sayılır ve 20 kişinin **aynı saniyede** giriş yaptığı en kötü durumda hedefi aşar. Girişten sonraki bütün isteklerin p95'i 200 ms civarında. Gerçek kullanımda 20 kişinin aynı anda giriş yapması seyrektir. Argon2 ayarlarını düşürmek güvenliği zayıflatır; ister metnine "giriş, parola özeti nedeniyle hariç" notu eklenmesi ya da pilot sunucusunda ölçülüp kabul edilmesi ekip kararıdır (EKSIKLER.md).
+Değerlendirme: giriş dış servise gitmediği için NFR-PER-2 kapsamında sayılır ve 20 kişinin **aynı saniyede** giriş yaptığı en kötü durumda hedefi aşar. Girişten sonraki bütün isteklerin p95'i 200 ms civarında. Gerçek kullanımda 20 kişinin aynı anda giriş yapması seyrektir. Argon2 ayarlarını düşürmek güvenliği zayıflatır; ister metnine "giriş, parola özeti nedeniyle hariç" notu eklenmesi ya da pilot sunucusunda ölçülüp kabul edilmesi ekip kararıdır.
 
 ## NFR-PER-3: 10.000 eserde arama
 

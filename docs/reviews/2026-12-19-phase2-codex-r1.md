@@ -22,4 +22,4 @@
 
 ## Overall verdict: REVISE
 
-I reviewed the branch diff and commit history read-only. `pdftotext` was unavailable in the environment, so I could not independently extract `isterler.pdf`; I used the branch’s `EKSIKLER.md` summary for the stated requirement context.
+I reviewed the branch diff and commit history read-only. `pdftotext` was unavailable in the environment, so I could not independently extract `isterler.pdf`; I used the branch’s known-gaps summary for the stated requirement context.

@@ -28,7 +28,7 @@
 - NIT payments_iyzico.py:399-405 — sorgu mod kontrolünden önce.
 
 ## Blocked
-- yazar/sahip | Kart 5528790000000008 ile uçtan uca bir sandbox ödemesi yapıp ham retrieve yanıtını (imzalı) fikstür olarak saklamak | EKSIKLER 0.7; canlı testler yalnızca ödenmemiş token'ı kapsıyor
+- yazar/sahip | Kart 5528790000000008 ile uçtan uca bir sandbox ödemesi yapıp ham retrieve yanıtını (imzalı) fikstür olarak saklamak | Canlı testler yalnızca ödenmemiş token'ı kapsıyor
 - yazar/sahip | Hiç denenmemiş ve reddedilmiş token için retrieve yanıtını ve geri dönüşten sonra token'ın hâlâ ödenebilir olup olmadığını sandbox'ta görmek | Bulgu 1'deki "kesin" kararı için
 
 ## Summary
