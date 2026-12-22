@@ -187,7 +187,7 @@ Ayrıntılı tablolar: [olcum-sonuclari.md](olcum-sonuclari.md).
   - **Felaket kurtarma (22.12.2026, dal `arama-sql`):** README'deki "Felaket kurtarma" adımları geçici bir compose projesinde denendi. Boş veritabanından sağlıklı backend'e 12 sn sürdü, 16/16 tablo eşit çıktı; ana veritabanına dokunulmadı.
 - **Ölçümler:** NFR-PER-1, NFR-KAL-3 ve NFR-PER-2 (genel API, p95 ≈ 200 ms) geliştirici bilgisayarında karşılanıyor. NFR-PER-2'de giriş karşılanmıyor (0.3).
 - **NFR-PER-3 ve DB-7 (22.12.2026, dal `arama-sql`):** eser araması artık veritabanında yapılıyor.
-  - 10.000 eserde süre 656–767 ms'den 3–45 ms'ye indi (Mac ve 2 CPU).
+  - 10.000 eserde süre 656–767 ms'den 3–56 ms'ye indi (p50, Mac ve 2 CPU; p95 en çok 79 ms).
   - Normalize başlık üzerinde `pg_trgm` GIN ifade dizini, sıralama için btree ifade dizini; yazar adı `work_authors`/`users` üzerinden, ISBN tam eşleşmeyle (dizin). EXPLAIN ANALYZE çıktısı [olcum-sonuclari.md](olcum-sonuclari.md)'de.
   - Davranış farkı: `q` ile ISBN'in bir parçası artık eşleşmiyor; yalnızca tam ISBN eşleşiyor (FR-4.5.3).
   - Davranış farkı: birden çok yazarlı eserde `q`, iki yazarın adına yayılan bir metinle ("Ayşe Yılmaz Mehmet") artık eşleşmiyor; her yazar ayrı aranıyor.

@@ -384,7 +384,7 @@ Ayrıntı ve tam liste: [`docs/EKSIKLER.md`](docs/EKSIKLER.md) (bölüm 0.3, 0.4
   - Lighthouse LCP ≤ 565 ms ve erişilebilirlik 100 (NFR-PER-1, NFR-KAL-3).
   - 20 eşzamanlı kullanıcıda API p95 ≈ 200 ms.
   - Karşılanmayan 1: aynı anda 20 girişte p95 0,7–2,2 sn. Argon2 parola özeti bilinçli olarak yavaştır.
-  - 10.000 eserde arama 3–45 ms (NFR-PER-3: < 500 ms). Arama veritabanında yapılır; normalize başlık üzerindeki
+  - 10.000 eserde arama p50 3–56 ms, p95 en çok 79 ms (NFR-PER-3: < 500 ms). Arama veritabanında yapılır; normalize başlık üzerindeki
     `pg_trgm` GIN dizini ve ISBN dizini kullanılır.
   - UI-10 (360 px) ve elle WCAG denetimi yapılmadı.
 - **Tek arka uç süreci:** giriş hız sınırı (5 dakikada 10 deneme) süreç belleğinde tutulur; bu yüzden backend tek

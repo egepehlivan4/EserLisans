@@ -14,7 +14,7 @@
 | NFR-KAL-3 | Lighthouse erişilebilirlik ≥ 90 | 100 / 100 / 100 | 100 / 100 / 100 | Karşılıyor |
 | NFR-PER-2 | 20 eşzamanlı kullanıcıda dış servise gitmeyen isteklerin %95'i < 500 ms | p95 210 ms | p95 197 ms | Karşılıyor (genel API) |
 | NFR-PER-2 (giriş) | aynı | 20 eşzamanlı girişte p95 728 ms | p95 2.151 ms | **Karşılamıyor** (argon2, aşağıda) |
-| NFR-PER-3 | 10.000 eserde arama < 500 ms | Önce p50 656–767 ms; **sonra 3–44 ms** | Önce 575–675 ms; **sonra 3–45 ms** | Karşılıyor (`arama-sql` ile) |
+| NFR-PER-3 | 10.000 eserde arama < 500 ms | Önce p50 656–767 ms; **sonra 3–53 ms** | Önce 575–675 ms; **sonra 4–56 ms** | Karşılıyor (`arama-sql` ile) |
 | NFR-EMN-1 | Her gece 03:00 tam yedek, 7 gün saklama, sunucu dışı kopya | — | — | Servis eklendi. Sunucu dışı kopya elle alınır (README). |
 | NFR-EMN-2 | Geri yükleme < 2 saat, pilottan önce bir kez denenmeli | Geçici DB'ye 0,49 sn (gerçek veri), 0,38 sn (10.000 eser); felaket kurtarma 12 sn | — | Denendi, karşılıyor |
 
@@ -78,46 +78,51 @@ Değerlendirme: giriş dış servise gitmediği için NFR-PER-2 kapsamında say�
 
 ## NFR-PER-3: 10.000 eserde arama
 
-Geçici veritabanında 10.028 eser vardı, 10.020'si alıcıya görünür. Süreler uç noktanın toplam süresidir (ms; süreç içinde, Nginx hariç). "Önce" 21.12.2026'da `main` 9520aed ile, "sonra" 22.12.2026'da `arama-sql` ile ölçüldü.
+Süreler uç noktanın toplam süresidir (ms; süreç içinde, Nginx hariç; 1 ısınma + 20 ölçüm).
+
+- **Önce:** 21.12.2026, `main` 9520aed; 10.028 eser, 10.020'si alıcıya görünür.
+- **Sonra:** 22.12.2026, `arama-sql` (Codex r1 düzeltmeleri dahil); 10.040 eser, 10.028'i alıcıya görünür. Ana veri smoke testlerle büyüdüğü için şablon eser sayısı farklı.
 
 | Sorgu | Sonuç | Önce, Mac p50 / p95 | Önce, 2 CPU p50 / p95 | **Sonra, Mac p50 / p95** | **Sonra, 2 CPU p50 / p95** |
 |---|---|---|---|---|---|
-| Liste (filtresiz, ilk 50) | 50 | 722 / 746 | 636 / 667 | **14 / 17** | **14 / 16** |
-| Kelime: `deniz` | 50 | 672 / 829 | 603 / 629 | **18 / 23** | **17 / 18** |
-| Türkçe kelime: `şiirler` | 50 | 666 / 732 | 598 / 619 | **17 / 19** | **18 / 22** |
-| Yazar soyadı | 50 | 667 / 704 | 596 / 619 | **20 / 22** | **20 / 21** |
-| ISBN (tam) | 1 | 656 / 685 | 578 / 608 | **5 / 5** | **5 / 5** |
-| Sonuçsuz: `zzzyok` | 0 | 658 / 740 | 575 / 604 | **3 / 3** | **3 / 3** |
-| En çok sonuç (`limit=200`) | 200 | 767 / 792 | 675 / 695 | **44 / 51** | **45 / 47** |
+| Liste (filtresiz, ilk 50) | 50 | 722 / 746 | 636 / 667 | **17 / 21** | **18 / 21** |
+| Başlık kelimesi: `deniz` | 50 | 672 / 829 | 603 / 629 | **21 / 22** | **22 / 23** |
+| Başlık, Türkçe: `şiirler` | 50 | 666 / 732 | 598 / 619 | **22 / 23** | **23 / 27** |
+| Yazar soyadı | 50 | 667 / 704 | 596 / 619 | **23 / 27** | **24 / 27** |
+| ISBN (tam) | 1 | 656 / 685 | 578 / 608 | **6 / 7** | **6 / 7** |
+| Sonuçsuz: `zzzyok` | 0 | 658 / 740 | 575 / 604 | **3 / 4** | **4 / 6** |
+| En çok sonuç (`limit=200`) | 200 | 767 / 792 | 675 / 695 | **53 / 58** | **56 / 79** |
 
 **Önceki neden:** `GET /api/works` alıcıya görünen bütün eserleri ilişkileriyle yükleyip Python'da süzüp sıralıyordu.
 
 **Değişiklik (`arama-sql`):** arama veritabanında yapılıyor.
 
-- **Normalize fonksiyonu:** `eserlisans_normalize(text)` Python'daki `normalize_turkish` ile aynı kuralları uygular (İ→i, I→ı, küçük harf, NFKD, aksanları at, ı/ç/ğ/ö/ş/ü/â/î/û katlama). Eşitliği PostgreSQL testi denetler. Ayrı arama sütunu yok (DB-7).
+- **Normalize fonksiyonu:** `eserlisans_normalize(text)` Python'daki `normalize_turkish` ile aynı kuralları uygular (İ→i, I→ı, küçük harf, NFKD, birleşik işaretleri at, ı/ç/ğ/ö/ş/ü/â/î/û katlama, baş/son boşluk; NULL → ''). Birleşik işaret ve boşluk kümeleri Python 3.13 (Unicode 15.1) `unicodedata`'sından üretildi. PostgreSQL testi Python'un tanıdığı bütün kod noktalarını tek başına ve iki harf arasında karşılaştırır. Fark yalnızca Python'un henüz tanımadığı, Unicode 16 ile gelen 83 kod noktasında kalır; ilk sürümde 2.364 fark vardı. Ayrı arama sütunu yok (DB-7).
 - **Başlık:** normalize başlık üzerinde `pg_trgm` GIN ifade dizini (`ix_works_title_norm_trgm`).
 - **Sıralama:** başlığa göre sıralama ve LIMIT için btree ifade dizini (`ix_works_title_norm_sirala`, `COLLATE "C"`).
 - **Yazar adı:** `work_authors`/`users` üzerinden aranır.
 - **ISBN:** benzersiz dizinle tam eşleşir.
 - **Sınır:** veritabanında 50/200.
 
-Kalan süre çoğunlukla 50/200 eserin yanıta dönüştürülmesidir; veritabanı süresi 0,1–6 ms (aşağıda).
+- **Dizinler:** `CREATE INDEX CONCURRENTLY` ile kurulur; canlı veritabanında `works` tablosuna yazma kilitlenmez.
 
-### EXPLAIN ANALYZE (10.000 eser, Mac)
+Kalan süre çoğunlukla 50/200 eserin yanıta dönüştürülmesidir; veritabanı süresi 0,1–8 ms (aşağıda).
 
-`arama_10k.py` uç noktanın gönderdiği sorguyu parametreleriyle yakalayıp `EXPLAIN (ANALYZE, BUFFERS)` ile çalıştırır. PostgreSQL fonksiyonu gövdesiyle açar; dizin koşulunda bu yüzden `btrim(translate(...))` görünür.
+### EXPLAIN ANALYZE (10.000 eser)
+
+`arama_10k.py` uç noktanın gönderdiği sorguyu parametreleriyle yakalayıp `EXPLAIN (ANALYZE, BUFFERS)` ile çalıştırır. PostgreSQL fonksiyonu gövdesiyle açar; dizin koşulunda bu yüzden `btrim(translate(...))` görünür. Değerler 22.12.2026'daki son ölçümden.
 
 | Sorgu | Kullanılan dizin | Veritabanı süresi (Mac / 2 CPU) |
 |---|---|---|
-| Liste (filtresiz) | `Index Scan using ix_works_title_norm_sirala`: sıralama yok, ilk 50 satırda durur | 0,16 / 0,15 ms |
-| Kelime `deniz` | `Bitmap Index Scan on ix_works_title_norm_trgm` (333 satır) + `ix_work_authors_author_id` | 2,4 / 2,5 ms |
-| Kelime `şiirler` | `Bitmap Index Scan on ix_works_title_norm_trgm` (420 satır) | 2,9 / 3,1 ms |
-| Yazar soyadı | `Bitmap Index Scan on ix_work_authors_author_id` (2.004 satır) | 6,0 / 6,2 ms |
-| ISBN (tam) | `Index Scan using uq_works_isbn`, `Index Cond: (isbn = '9789900006219')` | 0,84 / 1,0 ms |
-| Sonuçsuz | `Bitmap Index Scan on ix_works_title_norm_trgm` (0 satır) | 0,10 / 0,15 ms |
-| `limit=200` | `Index Scan using ix_works_title_norm_sirala` | 0,55 / 0,52 ms |
+| Liste (filtresiz) | `Index Scan using ix_works_title_norm_sirala`: sıralama yok, ilk 50 satırda durur | 0,18 / 0,20 ms |
+| Başlık `deniz` | `Bitmap Index Scan on ix_works_title_norm_trgm` + `ix_work_authors_author_id` | 2,7 / 3,6 ms |
+| Başlık `şiirler` | `Bitmap Index Scan on ix_works_title_norm_trgm` | 3,3 / 5,7 ms |
+| Yazar soyadı | `Bitmap Index Scan on ix_work_authors_author_id` (1.434 satır); başlık dizini 0 satır | 5,2 / 7,9 ms |
+| ISBN (tam) | `Index Scan using uq_works_isbn`, `Index Cond: (isbn = '9789900006747')` | 0,96 / 1,5 ms |
+| Sonuçsuz | `Bitmap Index Scan on ix_works_title_norm_trgm` (0 satır) | 0,14 / 0,31 ms |
+| `limit=200` | `Index Scan using ix_works_title_norm_sirala` | 0,63 / 1,1 ms |
 
-Örnek plan, `q=deniz` (gerçek çıktı; normalize ifadesi `NORM(...)` diye kısaltıldı, tampon satırları çıkarıldı):
+Örnek plan, `q=deniz` (21.12.2026 sonrası ilk ölçümün gerçek çıktısı; dizinler son ölçümde aynı; normalize ifadesi `NORM(...)` diye kısaltıldı, tampon satırları çıkarıldı):
 
 ```
 Limit (actual time=2.386..2.392 rows=50)
